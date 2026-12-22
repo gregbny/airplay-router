@@ -74,7 +74,7 @@ def output():
     return found and found[0]
 speaker = wait("speaker discovered", output)
 print(speaker)
-tracks = wait("library", lambda: ask(OWNTONE + "/api/search?type=tracks&expression=duration_ms+%3E+0")["tracks"]["items"])
+tracks = wait("library", lambda: ask(OWNTONE + "/api/search?type=tracks&query=tone")["tracks"]["items"])
 ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"selected": True})
 ask(f"{OWNTONE}/api/queue/items/add?uris={tracks[0]['uri']}&playback=start", "POST")
 session = wait("measurement", lambda: [s for s in ask(PROBE + "/api/state")["sessions"] if s["packets"] > 500])[0]
