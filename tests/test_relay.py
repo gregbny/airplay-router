@@ -1,0 +1,108 @@
+import io
+import json
+import os
+import struct
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "probe"))
+import relay
+import sender
+
+
+def block(flags, play_time=0, audio=b""):
+    head = relay.BLOCK.pack(b"SSBA", 1, 40, len(audio), 7, 0, flags, 0, 0, 0, play_time)
+    return head[:16] + struct.pack("=I", zlib.crc32(head)) + head[20:] + audio
+
+
+FRAMES = b"\1\2\3\4" * 352
+
+
+class RelayTest(unittest.TestCase):
+    def test_blocks_survive_any_split_and_a_cut_block(self):
+        stream = block(1, 5, FRAMES) + block(1, 6, FRAMES)[:500] + block(2) + block(1, 7, b"SSBA" * 88)
+        for size in (1, 39, 4096):
+            parser, found = relay.BlockParser(), []
+            for i in range(0, len(stream), size):
+                found += parser.feed(stream[i : i + size])
+            self.assertEqual(found[0], (1, 5, FRAMES))
+            self.assertEqual(found[-1][:2], (1, 7))
+
+    def test_chunks_have_the_time_of_their_first_frame(self):
+        chunker, chunks = relay.Chunker(), []
+        for i in range(30):
+            chunks += chunker.add(1_000_000_000 + i * 352 * 1_000_000_000 // 44100, FRAMES)
+        self.assertEqual([len(audio) // 4 for _, audio in chunks], [13 * 352] * 2)
+        self.assertEqual(chunks[1][0], 1_000_000_000 + 13 * 352 * 1_000_000_000 // 44100)
+
+    def test_a_jump_starts_a_new_chunk(self):
+        chunker = relay.Chunker()
+        self.assertEqual(chunker.add(1_000_000_000, FRAMES), [])
+        self.assertEqual(chunker.add(3_000_000_000, FRAMES), [(1_000_000_000, FRAMES)])
+        self.assertEqual(chunker.take(), (3_000_000_000, FRAMES))
+
+    def test_volume(self):
+        self.assertEqual([relay.percent(db) for db in (-144, -30, -15, 0)], [0, 0, 50, 100])
+
+    def test_receiver_writes_timed_records_and_drops_late_ones(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            pipe, controls = folder + "/router.timed", []
+            os.mkfifo(pipe)
+            reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+            self.addCleanup(os.close, reader)
+            receiver = relay.Receiver(pipe, 1000, controls.append, lambda *_: None)
+            due = time.monotonic_ns() + 1_300_000_000
+            receiver.serve(io.BytesIO(
+                relay.control_record(volume=40) + relay.audio_record(due - 1_200_000_000, FRAMES)
+                + relay.audio_record(due, FRAMES) + relay.control_record(stop=True)))
+            data = os.read(reader, 65536)
+            self.assertEqual(relay.RECORD.unpack(data[:16]), (b"ARTR", len(FRAMES), due - 1_000_000_000))
+            self.assertEqual((data[16:], receiver.late, receiver.written), (FRAMES, 1, 1))
+            self.assertEqual(controls[0], {"volume": 40})
+            self.assertIsNotNone(receiver.stop_at)
+            receiver.close()
+
+    def test_garbage_is_refused(self):
+        receiver = relay.Receiver("/nowhere", 1000, print, print)
+        with self.assertRaises(ValueError):
+            receiver.serve(io.BytesIO(b"GET / HTTP/1.1\r\n\r\n"))
+
+
+class SenderTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name)
+        self.sender, self.puts = sender.Sender(self.path), []
+        outputs = [{"id": i, "name": n, "type": t, "selected": True, "volume": 50, "offset_ms": 0}
+                   for i, n, t in (("1", "Cuisine", "AirPlay 2"), ("2", "Salon", "AirPlay 2"),
+                                   ("3", sender.app.NAME, "AirPlay 2"), ("4", "Computer", "ALSA"))]
+
+        def ask(path, method="GET", body=None):
+            if method == "GET":
+                return {"outputs": outputs}
+            self.puts.append((path[-1], body))
+
+        self.sender.ask = ask
+
+    def test_never_offers_its_own_input(self):
+        self.assertEqual([s["name"] for s in self.sender.speakers()], ["Cuisine", "Salon"])
+
+    def test_a_fixed_speaker_gets_only_the_first_volume(self):
+        self.sender.change({"id": "2", "follow": False})
+        for values in ({"session": True}, {"volume": 20}, {"volume": 30}):
+            self.sender.control(values)
+        self.assertEqual(self.puts, [("1", {"volume": 20}), ("2", {"volume": 20}), ("1", {"volume": 30})])
+        self.assertEqual(json.loads((self.path / "sender.json").read_text()), {"fixed": ["2"]})
+
+    def test_unknown_speaker(self):
+        with self.assertRaises(ValueError):
+            self.sender.change({"id": "3", "selected": True})
+
+
+if __name__ == "__main__":
+    unittest.main()

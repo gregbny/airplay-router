@@ -1,5 +1,7 @@
 #!/bin/sh
 # End-to-end test, for the CI only: OwnTone streams a tone over AirPlay 2 to the image given as $1.
+# Then the relay: OwnTone plays bursts on the relay and on a speaker ("Direct") at the same time, the
+# relay plays them on another speaker ("Room"), and both must have the same play times.
 # Both run on a private Docker network, so nothing reaches the local network.
 set -eu
 image=$1
@@ -10,22 +12,32 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- probe ---"; docker logs probe 2>&1 | tail -n 80
+    echo "--- sender ---"; docker logs sender 2>&1 | tail -n 120
+    echo "--- room ---"; docker logs room 2>&1 | tail -n 30
     echo "--- owntone ---"; docker logs owntone 2>&1 | tail -n 60
   fi
-  docker rm -f probe owntone >/dev/null 2>&1 || true
+  docker rm -f probe sender room direct owntone >/dev/null 2>&1 || true
   docker network rm airplay-test >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-python3 - "$work/media/tone.wav" <<'PY'
+python3 - "$work/media" <<'PY'
 import math, struct, sys, wave
-with wave.open(sys.argv[1], "wb") as f:
+with wave.open(sys.argv[1] + "/tone.wav", "wb") as f:
     f.setparams((2, 2, 44100, 0, "NONE", ""))
     f.writeframes(b"".join(struct.pack("<hh", *[int(3000 * math.sin(i * 0.06))] * 2) for i in range(44100 * 60)))
+with wave.open(sys.argv[1] + "/bursts.wav", "wb") as f:  # 0.2 s every 5 s
+    f.setparams((2, 2, 44100, 0, "NONE", ""))
+    f.writeframes(b"".join(struct.pack("<hh", *[int(12000 * math.cos(i * 0.06)) if 110250 <= i % 220500 < 119070 else 0] * 2)
+                           for i in range(44100 * 180)))
 PY
 
 docker network create airplay-test >/dev/null
-docker run -d --name probe --network airplay-test --cap-add SYS_NICE -p 8091:8091 "$image" >/dev/null
+docker run -d --name probe --network airplay-test --cap-add SYS_NICE -p 8091:8091 -e SENDER=sender "$image" >/dev/null
+docker run -d --name sender --network airplay-test --cap-add SYS_NICE -p 8092:8091 -e ROLE=sender "$image" >/dev/null
+docker run -d --name room --network airplay-test --cap-add SYS_NICE -e NAME=Room "$image" >/dev/null
+docker run -d --name direct --network airplay-test --cap-add SYS_NICE -e NAME=Direct "$image" >/dev/null
+docker cp tests/onsets.py room:/onsets.py; docker cp tests/onsets.py direct:/onsets.py
 docker run -d --name owntone --network airplay-test -p 3689:3689 -v "$work/media:/srv/media" -v "$work/cache:/var/cache/owntone" owntone/owntone:latest >/dev/null
 
 python3 - <<'PY'
@@ -69,8 +81,8 @@ print(plistlib.loads(body)["audioLatencies"][0]["outputLatencyMicros"])
 wait("announced latency in /info", lambda: subprocess.run(
     ["docker", "exec", "probe", "python3", "-c", INFO], capture_output=True, text=True).stdout.strip() == "500000")
 
-def output():
-    found = [o for o in ask(OWNTONE + "/api/outputs")["outputs"] if o["name"] == "Maison (test)"]
+def output(name="Maison (test)"):
+    found = [o for o in ask(OWNTONE + "/api/outputs")["outputs"] if o["name"] == name]
     return found and found[0]
 speaker = wait("speaker discovered", output)
 print(speaker)
@@ -88,4 +100,44 @@ wire = report.split("--- control connections")[1].splitlines()
 print("\n".join([l for l in report.splitlines() if '"request"' in l or '"answer"' in l][:12] + wire[:12]))
 assert any(" -> " in l for l in wire) and any(" <- " in l for l in wire)
 assert '"ev": "request"' in report and '"ev": "answer"' in report and '"ev": "sender"' in report
+
+# The relay
+SENDER = "http://localhost:8092"
+
+def speakers():
+    return {s["name"]: s for s in ask(SENDER + "/api/state")["speakers"] or []}
+
+ask(OWNTONE + "/api/player/stop", "PUT")
+wait("relay speakers", lambda: {"Room", "Direct"} <= set(speakers()))
+assert "Maison (test)" not in speakers()
+ask(SENDER + "/api/speaker", "POST", {"id": speakers()["Room"]["id"], "selected": True})
+wait("Room selected", lambda: speakers()["Room"]["selected"])
+ask(f"{OWNTONE}/api/outputs/{wait('Direct', lambda: output('Direct'))['id']}", "PUT", {"selected": True})
+ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"volume": 40})
+bursts = wait("bursts", lambda: ask(OWNTONE + "/api/search?type=tracks&query=bursts")["tracks"]["items"])
+
+def compare(what, seconds):
+    runs = [subprocess.Popen(["docker", "exec", name, "python3", "/onsets.py", str(seconds)],
+                             stdout=subprocess.PIPE, text=True) for name in ("direct", "room")]
+    direct, room = [json.loads(run.communicate()[0]) for run in runs]
+    errors = [round(r - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in room["onsets"]] if direct["onsets"] else []
+    print(f"{what}: blocks direct={direct['blocks']} room={room['blocks']}, relay error in ms: {errors}", flush=True)
+    assert len(errors) >= 3, "the relay is silent"
+    assert max(map(abs, errors)) < 5, "the relay is out of sync"
+
+ask(OWNTONE + "/api/queue/clear", "PUT")
+ask(f"{OWNTONE}/api/queue/items/add?uris={bursts[0]['uri']}&playback=start", "POST")
+compare("start", 30)
+volume = speakers()["Room"]["volume"]
+assert abs(volume - 40) <= 2, volume
+ask(OWNTONE + "/api/player/pause", "PUT")
+time.sleep(4)
+ask(OWNTONE + "/api/player/play", "PUT")
+compare("after a pause", 25)
+ask(OWNTONE + "/api/player/seek?position_ms=60000", "PUT")
+compare("after a jump", 25)
+ask(OWNTONE + "/api/player/stop", "PUT")
+wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
+with urllib.request.urlopen(SENDER + "/report.txt", timeout=5) as response:
+    print("\n".join(response.read().decode().splitlines()[:6]))
 PY

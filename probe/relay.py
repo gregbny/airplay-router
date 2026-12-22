@@ -1,0 +1,333 @@
+"""The relay: audio with its play time, from the receiver's container to the sender's.
+
+Receiver side (`Forwarder`): reads shairport-sync's blockaudio pipe, where each block has the time
+it must be heard, and sends it in 100 ms chunks over TCP.
+Sender side (`Receiver`): feeds a patched OwnTone, whose timed pipe keeps those times, so that the
+speakers play in step with the source.
+
+All times between the two are CLOCK_MONOTONIC in ns: both containers must run on the same machine.
+"""
+
+import json
+import os
+import select
+import socket
+import struct
+import threading
+import time
+import zlib
+
+RATE = 44100
+FRAME = 4  # bytes: 16 bits, 2 channels
+CHUNK_FRAMES = RATE // 10
+JUMP_NS = 5_000_000  # a block further than this from where it should be starts a new chunk
+
+BLOCK = struct.Struct("=4sHHIIIHHIIQ")  # blockaudio header, version 1
+TIMED, FLUSH, STOP = 1, 2, 4
+MAX_BLOCK = 1 << 20
+
+RECORD = struct.Struct("=4sIq")  # magic, length, time (0 for a control record)
+AUDIO, CONTROL = b"ARTR", b"ARTC"
+RELAY_PORT = 8092
+
+
+def raw_to_monotonic():
+    """What to add to shairport-sync's clock (CLOCK_MONOTONIC_RAW) to get CLOCK_MONOTONIC (ns)."""
+    raw = getattr(time, "CLOCK_MONOTONIC_RAW", None)
+    if raw is None:
+        return 0
+    best = None
+    for _ in range(3):  # keep the reading that was interrupted the least
+        before = time.monotonic_ns()
+        middle = time.clock_gettime_ns(raw)
+        after = time.monotonic_ns()
+        if best is None or after - before < best[0]:
+            best = (after - before, (before + after) // 2 - middle)
+    return best[1]
+
+
+def percent(db):
+    """AirPlay volume (-30 to 0 dB, -144 for mute) to 0..100."""
+    if not -30 < db <= 0:
+        return 100 if db > 0 else 0
+    return round((db + 30) / 30 * 100)
+
+
+class BlockParser:
+    """Bytes of the blockaudio pipe -> (flags, play time, audio)."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def header(self, at):
+        """The header at this place, or None: audio may contain its magic by chance."""
+        if len(self.data) < at + BLOCK.size:
+            return None
+        head = bytes(self.data[at : at + BLOCK.size])
+        _, version, size, length, _, crc, flags, _, _, _, play_time = BLOCK.unpack(head)
+        valid = version == 1 and size == BLOCK.size and length <= MAX_BLOCK
+        if not valid or zlib.crc32(head[:16] + bytes(4) + head[20:]) != crc:
+            return None
+        return length, flags, play_time
+
+    def next_header(self, start, end):
+        while 0 <= (start := self.data.find(b"SSBA", start, end)):
+            if self.header(start):
+                return start
+            start += 1
+        return None
+
+    def feed(self, data):
+        self.data += data
+        while True:
+            start = self.data.find(b"SSBA")
+            if start < 0:
+                del self.data[:-3]
+                return
+            del self.data[:start]
+            if len(self.data) < BLOCK.size:
+                return
+            header = self.header(0)
+            if not header:
+                del self.data[:4]
+                continue
+            length, flags, play_time = header
+            end = BLOCK.size + length
+            # shairport-sync can stop in the middle of a block: the next header is then inside it
+            cut = self.next_header(BLOCK.size, end)
+            if cut:
+                del self.data[:cut]
+                continue
+            if len(self.data) < end:
+                return
+            audio = bytes(self.data[BLOCK.size : end])
+            del self.data[:end]
+            yield flags, play_time, audio
+
+
+class Chunker:
+    """Joins blocks into chunks of 100 ms, each with the time of its first frame."""
+
+    def __init__(self):
+        self.audio = bytearray()
+        self.start = 0
+
+    def add(self, play_time, audio):
+        chunks = []
+        frames = len(self.audio) // FRAME
+        if frames and abs(self.start + frames * 1_000_000_000 // RATE - play_time) > JUMP_NS:
+            chunks.append(self.take())
+        if not self.audio:
+            self.start = play_time
+        self.audio += audio
+        if len(self.audio) >= CHUNK_FRAMES * FRAME:
+            chunks.append(self.take())
+        return chunks
+
+    def take(self):
+        chunk = (self.start, bytes(self.audio))
+        self.audio.clear()
+        return chunk
+
+
+def audio_record(play_time, audio):
+    return RECORD.pack(AUDIO, len(audio), play_time) + audio
+
+
+def control_record(**values):
+    body = json.dumps(values).encode()
+    return RECORD.pack(CONTROL, len(body), 0) + body
+
+
+class Forwarder:
+    """Receiver side: from the blockaudio pipe to the sender's container."""
+
+    def __init__(self, address, log):
+        self.address = address
+        self.log = log
+        self.lock = threading.Lock()
+        self.connection = None
+        self.retry = 0
+        self.volume = None
+        self.failed = False
+        self.chunks = 0
+
+    def start(self, pipe):
+        if not os.path.exists(pipe):
+            os.mkfifo(pipe, 0o666)
+        # read and write: never an end of file when shairport-sync closes its side
+        fd = os.open(pipe, os.O_RDWR)
+        threading.Thread(target=self.loop, args=(fd,), daemon=True).start()
+
+    def loop(self, fd):
+        parser, chunker = BlockParser(), Chunker()
+        while True:
+            for flags, play_time, audio in parser.feed(os.read(fd, 65536)):
+                if flags & (FLUSH | STOP):
+                    chunker.take()
+                if flags & FLUSH:
+                    self.send(control_record(flush=True))
+                if flags & STOP:
+                    self.send(control_record(stop=True))
+                if flags & TIMED and audio:
+                    for start, chunk in chunker.add(play_time + raw_to_monotonic(), audio):
+                        self.chunks += 1
+                        self.send(audio_record(start, chunk))
+
+    def set_volume(self, db):
+        self.volume = percent(db)
+        self.send(control_record(volume=self.volume))
+
+    def session(self):
+        self.send(control_record(session=True))
+
+    def send(self, record):
+        with self.lock:
+            if not self.connection and not self.connect():
+                return
+            try:
+                self.connection.sendall(record)
+            except OSError as error:
+                self.log("relay", f"connection to the sender lost: {error}")
+                self.close()
+
+    def connect(self):
+        if time.monotonic() < self.retry:
+            return False
+        try:
+            self.connection = socket.create_connection((self.address, RELAY_PORT), timeout=0.5)
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self.volume is not None:
+                self.connection.sendall(control_record(volume=self.volume))
+            self.log("relay", f"connected to the sender {self.address}")
+            self.failed = False
+            return True
+        except OSError as error:
+            if not self.failed:
+                self.log("relay", f"the sender {self.address} doesn't answer: {error}")
+            self.failed = True
+            self.close()
+            return False
+
+    def close(self):
+        if self.connection:
+            self.connection.close()
+        self.connection = None
+        self.retry = time.monotonic() + 2
+
+
+class Receiver:
+    """Sender side: from the TCP connection to OwnTone's pipe."""
+
+    MIN_LEAD_NS = 400_000_000  # audio due sooner can't reach the speakers in time
+    STOP_SECONDS = 8  # an app that jumps in a film closes its stream and opens a new one
+
+    def __init__(self, pipe, buffer_ms, on_control, log):
+        self.pipe = pipe
+        self.buffer_ns = buffer_ms * 1_000_000
+        self.on_control = on_control
+        self.log = log
+        self.fd = None
+        self.lock = threading.Lock()
+        self.stop_at = None
+        self.written = self.late = 0
+        self.lead_ms = None
+
+    def start(self):
+        for path in (self.pipe, self.pipe + ".metadata"):
+            if not os.path.exists(path):
+                os.mkfifo(path, 0o666)
+        server = socket.create_server(("", RELAY_PORT))
+        threading.Thread(target=self.accept, args=(server,), daemon=True).start()
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def accept(self, server):
+        while True:
+            connection, address = server.accept()
+            self.log("relay", f"receiver connected from {address[0]}")
+            try:
+                with connection, connection.makefile("rb") as stream:
+                    self.serve(stream)
+            except (OSError, ValueError) as error:
+                self.log("relay", f"connection dropped: {error}")
+            self.log("relay", "receiver disconnected")
+            self.stop_at = time.monotonic()
+
+    def serve(self, stream):
+        while len(header := stream.read(RECORD.size)) == RECORD.size:
+            magic, length, play_time = RECORD.unpack(header)
+            if magic not in (AUDIO, CONTROL) or length > MAX_BLOCK:
+                raise ValueError("not a relay stream")
+            body = stream.read(length)
+            if len(body) < length:
+                return
+            if magic == AUDIO:
+                self.audio(play_time, body)
+            else:
+                values = json.loads(body)
+                if values.get("flush"):
+                    self.flush()
+                if values.get("stop"):
+                    self.stop_at = time.monotonic() + self.STOP_SECONDS
+                self.on_control(values)
+
+    def audio(self, play_time, body):
+        self.stop_at = None
+        lead = play_time - time.monotonic_ns()
+        self.lead_ms = lead // 1_000_000
+        if lead < self.MIN_LEAD_NS:
+            self.late += 1
+            return
+        self.write(RECORD.pack(AUDIO, len(body), play_time - self.buffer_ns) + body)
+
+    def write(self, record):
+        with self.lock:
+            if self.fd is None:
+                try:
+                    self.fd = os.open(self.pipe, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError:
+                    return  # OwnTone isn't ready
+            done, deadline = 0, time.monotonic() + 1
+            while done < len(record):
+                try:
+                    done += os.write(self.fd, record[done:])
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        self.log("relay", "OwnTone doesn't read its pipe: closing it")
+                        self.close()  # never leave half a record in front of the next one
+                        return
+                    select.select([], [self.fd], [], 0.1)
+                except OSError:
+                    self.close()
+                    return
+            self.written += 1
+
+    def flush(self):
+        """Pause or jump: drops what the speakers have not played yet."""
+        item = b"<item><type>73736e63</type><code>70666c73</code><length>0</length></item>\n"
+        try:
+            fd = os.open(self.pipe + ".metadata", os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return  # not playing
+        try:
+            os.write(fd, item)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    def watch(self):
+        while True:
+            time.sleep(0.5)
+            if self.stop_at is not None and time.monotonic() > self.stop_at:
+                self.stop_at = None
+                with self.lock:
+                    if self.fd is not None:
+                        self.log("relay", "end of the stream, the speakers are released")
+                    self.close()
+
+    def close(self):
+        """Needs the lock. OwnTone stops playing at the end of the file."""
+        if self.fd is not None:
+            os.close(self.fd)
+        self.fd = None

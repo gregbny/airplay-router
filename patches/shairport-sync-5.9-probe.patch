@@ -292,7 +292,7 @@ index 56bb974..24a75ae 100644
                last_seqno = seqno;
              } else {
 diff --git a/rtsp.c b/rtsp.c
-index b38a916..28442dd 100644
+index b38a916..447362b 100644
 --- a/rtsp.c
 +++ b/rtsp.c
 @@ -53,6 +53,7 @@
@@ -415,7 +415,16 @@ index b38a916..28442dd 100644
      
            plist_array_append_item(streams_array, stream0dict);
            plist_dict_set_item(setupResponsePlist, "streams", streams_array);
-@@ -4287,6 +4337,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
+@@ -3448,6 +3498,8 @@ void handle_set_parameter_parameter(rtsp_conn_info *conn, rtsp_message *req,
+     if (!strncmp(cp, "volume: ", strlen("volume: "))) {
+       float volume = atof(cp + strlen("volume: "));
+       debug_conn(3, conn, "request to set AirPlay Volume to: %f.", volume);
++      probe_event("{\"ev\":\"volume\",\"conn\":%d,\"db\":%.3f}", conn->connection_number,
++                  volume);
+       // if we are playing, go ahead and change the volume
+       // #ifdef CONFIG_DBUS_INTERFACE
+       //       if (dbus_service_is_running()) {
+@@ -4287,6 +4339,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
      int oldState;
      pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState);
      debug_conn(3, conn, "rtsp_conversation_thread_func_cleanup_function called.");
@@ -423,7 +432,7 @@ index b38a916..28442dd 100644
  
  #ifdef CONFIG_AIRPLAY_2
      // Nothing on the event channel times out, so a thread sending on it (perhaps another
-@@ -4504,6 +4555,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
+@@ -4504,6 +4557,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
  
      reply = rtsp_read_request(conn, &req);
      if (reply == rtsp_read_request_response_ok) {
@@ -435,7 +444,7 @@ index b38a916..28442dd 100644
        pthread_cleanup_push(msg_cleanup_function, (void *)&req);
        resp = msg_init();
        pthread_cleanup_push(msg_cleanup_function, (void *)&resp);
-@@ -4610,6 +4666,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
+@@ -4610,6 +4668,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
        }
        // if (conn->stop == 0) {
        int err = msg_write_response(conn, resp);

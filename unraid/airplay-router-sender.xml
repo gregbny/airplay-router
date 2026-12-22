@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>airplay-router-sender</Name>
+  <Repository>ghcr.io/gregbny/airplay-router:latest</Repository>
+  <Registry>https://github.com/gregbny/airplay-router/pkgs/container/airplay-router</Registry>
+  <Network>br0</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/gregbny/airplay-router/issues</Support>
+  <Project>https://github.com/gregbny/airplay-router</Project>
+  <Overview>The sending half of airplay-router: plays what the virtual speaker receives on the AirPlay speakers chosen on its web page. Needs its own IP address, on the same server as airplay-router.</Overview>
+  <Category>MediaServer:Music Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8091]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router-sender.xml</TemplateURL>
+  <ExtraParams>--cap-add=SYS_NICE</ExtraParams>
+  <Config Name="Role" Target="ROLE" Default="sender" Mode="" Description="Leave it as it is." Type="Variable" Display="advanced" Required="true" Mask="false">sender</Config>
+  <Config Name="Web UI port" Target="PORT" Default="8091" Mode="" Description="Web UI port." Type="Variable" Display="always" Required="true" Mask="false">8091</Config>
+  <Config Name="Virtual speaker name" Target="NAME" Default="Maison (test)" Mode="" Description="The speaker name set in airplay-router: it is hidden from the list, so that the relay never plays to itself." Type="Variable" Display="always" Required="true" Mask="false">Maison (test)</Config>
+  <Config Name="Network interface" Target="INTERFACE" Default="" Mode="" Description="Interface to look for speakers on. Empty: the one of the default route." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/airplay-router-sender" Mode="rw" Description="Chosen speakers and OwnTone's database." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/airplay-router-sender</Config>
+</Container>

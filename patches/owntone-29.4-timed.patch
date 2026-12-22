@@ -1,0 +1,296 @@
+diff --git a/src/input.c b/src/input.c
+index cf0fee0..63d1cd4 100644
+--- a/src/input.c
++++ b/src/input.c
+@@ -42,6 +42,8 @@
+ // Disallow further writes to the buffer when its size exceeds this threshold.
+ // The below gives us room to buffer 2 seconds of 48000/16/2 audio.
+ #define INPUT_BUFFER_THRESHOLD STOB(96000, 16, 2)
++// airplay-router: start as soon as this much is buffered, since a timed pipe is fed in real time
++#define INPUT_START_THRESHOLD STOB(4800, 16, 2)
+ // How long (in nsec) to wait when the input buffer is full before looping
+ #define INPUT_LOOP_TIMEOUT_NSEC 10000000
+ // How long (in sec) to keep an input open without the player reading from it
+@@ -615,6 +617,9 @@ input_write(struct evbuffer *evbuf, struct media_quality *quality, short flags)
+       input_now_reading.open = false;
+     }
+ 
++  if (evbuffer_get_length(input_buffer.evbuf) > INPUT_START_THRESHOLD)
++    buffer_full_cb();
++
+   if ((evbuffer_get_length(input_buffer.evbuf) > INPUT_BUFFER_THRESHOLD) && evbuf)
+     {
+       buffer_full_cb();
+diff --git a/src/inputs/pipe.c b/src/inputs/pipe.c
+index 83a0300..b7b3e04 100644
+--- a/src/inputs/pipe.c
++++ b/src/inputs/pipe.c
+@@ -98,6 +98,11 @@ struct pipe
+   char *path;           // Path
+   enum pipetype type;   // PCM (audio) or metadata
+   event_callback_fn cb; // Callback when there is data to read
++
++  // airplay-router: a pipe called *.timed carries records, each with its play time
++  bool is_timed;
++  struct evbuffer *raw; // Bytes read that don't make a complete record yet
++  struct timespec ts;   // Time of the first sample of the last record
+   struct event *ev;     // Event for the callback
+ 
+   struct pipe *next;
+@@ -192,6 +197,8 @@ pipe_create(const char *path, int id, enum pipetype type, event_callback_fn cb)
+ static void
+ pipe_free(struct pipe *pipe)
+ {
++  if (pipe->raw)
++    evbuffer_free(pipe->raw);
+   free(pipe->path);
+   free(pipe);
+ }
+@@ -1041,6 +1048,9 @@ setup(struct input_source *source)
+ 
+   pipe->fd = fd;
+   pipe->is_autostarted = (source->id == pipe_autostart_id);
++  pipe->is_timed = (strlen(source->path) > 6 && strcmp(source->path + strlen(source->path) - 6, ".timed") == 0);
++  if (pipe->is_timed)
++    CHECK_NULL(L_PLAYER, pipe->raw = evbuffer_new());
+ 
+   worker_execute(pipe_metadata_watch_add, source->path, strlen(source->path) + 1, 0);
+ 
+@@ -1085,6 +1095,98 @@ stop(struct input_source *source)
+   return 0;
+ }
+ 
++// airplay-router: header of a record, in the host's byte order. The time is CLOCK_MONOTONIC, less
++// the outputs' buffer (start_buffer_ms), i.e. it is what the player calls pts.
++struct timed_header
++{
++  char magic[4]; // "ARTR"
++  uint32_t length; // Of the audio that follows, in bytes
++  int64_t ns;
++};
++#define TIMED_LENGTH_MAX 262144
++
++// Returns 1 if a record was moved to source->evbuf, 0 if there is none yet, -1 if out of step
++static int
++timed_record_get(struct input_source *source, struct pipe *pipe)
++{
++  struct timed_header header;
++
++  if (evbuffer_copyout(pipe->raw, &header, sizeof(header)) < (ev_ssize_t)sizeof(header))
++    return 0;
++  if (memcmp(header.magic, "ARTR", 4) != 0 || header.length == 0 || header.length > TIMED_LENGTH_MAX || header.ns <= 0)
++    return -1;
++  if (evbuffer_get_length(pipe->raw) < sizeof(header) + header.length)
++    return 0;
++
++  evbuffer_drain(pipe->raw, sizeof(header));
++  if (evbuffer_remove_buffer(pipe->raw, source->evbuf, header.length) != (int)header.length)
++    return -1;
++
++  pipe->ts.tv_sec = header.ns / 1000000000;
++  pipe->ts.tv_nsec = header.ns % 1000000000;
++  return 1;
++}
++
++static int
++play_timed(struct input_source *source)
++{
++  struct pipe *pipe = source->input_ctx;
++  short flags;
++  int ret;
++
++  // Not empty if the input buffer was full last time: that record goes first, with its time
++  if (evbuffer_get_length(source->evbuf) == 0)
++    {
++      ret = timed_record_get(source, pipe);
++      if (ret == 0)
++	{
++	  ret = evbuffer_read(pipe->raw, pipe->fd, PIPE_READ_MAX);
++	  if (ret == 0 && pipe->is_autostarted)
++	    {
++	      input_write(NULL, NULL, INPUT_FLAG_EOF); // Autostop
++	      stop(source);
++	      return -1;
++	    }
++	  else if (ret == 0 || (ret < 0 && errno == EAGAIN))
++	    {
++	      input_wait();
++	      return 0;
++	    }
++	  else if (ret > 0)
++	    return 0; // Loop
++	}
++      if (ret < 0)
++	{
++	  DPRINTF(E_LOG, L_PLAYER, "Could not read a record from the timed pipe '%s'\n", source->path);
++	  input_write(NULL, NULL, INPUT_FLAG_ERROR);
++	  stop(source);
++	  return -1;
++	}
++    }
++
++  flags = INPUT_FLAG_SYNC | (pipe_metadata.is_new ? INPUT_FLAG_METADATA : 0);
++
++  ret = input_write(source->evbuf, &source->quality, flags);
++  if (ret == EAGAIN)
++    input_wait();
++  else
++    pipe_metadata.is_new = 0;
++
++  return 0;
++}
++
++static int
++ts_get(struct timespec *ts, struct input_source *source)
++{
++  struct pipe *pipe = source->input_ctx;
++
++  if (!pipe || !pipe->is_timed)
++    return -1;
++
++  *ts = pipe->ts;
++  return 0;
++}
++
+ static int
+ play(struct input_source *source)
+ {
+@@ -1092,6 +1194,9 @@ play(struct input_source *source)
+   short flags;
+   int ret;
+ 
++  if (pipe->is_timed)
++    return play_timed(source);
++
+   ret = evbuffer_read(source->evbuf, pipe->fd, PIPE_READ_MAX);
+   if ((ret == 0) && (pipe->is_autostarted))
+     {
+@@ -1188,6 +1293,7 @@ struct input_definition input_pipe =
+   .play = play,
+   .stop = stop,
+   .metadata_get = metadata_get,
++  .ts_get = ts_get,
+   .init = init,
+   .deinit = deinit,
+ };
+diff --git a/src/player.c b/src/player.c
+index fe74a6d..8212bf1 100644
+--- a/src/player.c
++++ b/src/player.c
+@@ -262,6 +262,12 @@ struct player_session
+   // pts = start_ts + ticks_elapsed * player_tick_interval
+   struct timespec pts;
+ 
++  // airplay-router: the input gives the pts (INPUT_FLAG_SYNC). If the read that
++  // returned it also returned samples, it is about the ones that come after.
++  bool is_timed;
++  bool has_next_pts;
++  struct timespec next_pts;
++
+   // Equals current number of samples written to outputs
+   uint32_t pos;
+ 
+@@ -871,7 +877,8 @@ session_update_read(int nsamples)
+     {
+       // TODO raop/airplay ntp uses CLOCK_MONOTONIC, so this is just for testing PTP
+       clock_gettime_with_res(CLOCK_MONOTONIC, &pb_session.start_ts, &player_timer_res);
+-      pb_session.pts = pb_session.start_ts;
++      if (!pb_session.is_timed)
++	pb_session.pts = pb_session.start_ts;
+     }
+ 
+   // Advance position
+@@ -929,6 +936,8 @@ static void
+ session_update_read_ts(struct timespec *ts)
+ {
+   pb_session.pts = *ts;
++  pb_session.is_timed = true;
++  pb_session.has_next_pts = false;
+ 
+   free(ts);
+ }
+@@ -957,8 +966,12 @@ session_restart(void)
+ {
+   pb_session.start_ts.tv_sec = 0;
+   pb_session.start_ts.tv_nsec = 0;
+-  pb_session.pts.tv_sec = 0;
+-  pb_session.pts.tv_nsec = 0;
++  // The pts of a timed input is still right: it is about the next sample to read
++  if (!pb_session.is_timed)
++    {
++      pb_session.pts.tv_sec = 0;
++      pb_session.pts.tv_nsec = 0;
++    }
+   pb_session.read_deficit = 0;
+   pb_session.metadata_sent = 0;
+ }
+@@ -1252,7 +1265,14 @@ source_read(int *nbytes, int *nsamples, uint8_t *buf, int len)
+     }
+   else if (flag == INPUT_FLAG_SYNC)
+     {
+-      event_read_ts((struct timespec *)flagdata);
++      if (*nbytes == 0)
++	event_read_ts((struct timespec *)flagdata);
++      else
++	{
++	  pb_session.next_pts = *(struct timespec *)flagdata;
++	  pb_session.has_next_pts = true;
++	  free(flagdata);
++	}
+     }
+ 
+   if (*nbytes == 0 || pb_session.quality.channels == 0)
+@@ -1268,6 +1288,21 @@ source_read(int *nbytes, int *nsamples, uint8_t *buf, int len)
+   return 0;
+ }
+ 
++// airplay-router: how far (ms) the pts of the next sample is behind the clock. If the speakers took
++// a while to connect, this is how much audio is waiting that should have been sent already.
++static int64_t
++timed_lag_ms(void)
++{
++  struct timespec now;
++
++  clock_gettime(CLOCK_MONOTONIC, &now);
++  return (int64_t)(now.tv_sec - pb_session.pts.tv_sec) * 1000 + (now.tv_nsec - pb_session.pts.tv_nsec) / 1000000;
++}
++
++// What the outputs need to have in advance: older audio is dropped, it can't be played in time
++#define TIMED_MARGIN_MS 400
++#define TIMED_CATCH_UP_MS 20
++
+ static void
+ playback_cb(int fd, short what, void *arg)
+ {
+@@ -1347,9 +1382,12 @@ playback_cb(int fd, short what, void *arg)
+ 	  break;
+ 	}
+ 
+-      pb_session.read_deficit -= nbytes;
++      pb_session.read_deficit -= MIN(pb_session.read_deficit, (size_t)nbytes);
+ 
+-      outputs_write(pb_session.buffer, nbytes, nsamples, &pb_session.quality, &pb_session.pts);
++      if (pb_session.is_timed && timed_lag_ms() > (int64_t)outputs_buffer_duration_ms_get() - TIMED_MARGIN_MS)
++	i++; // Too late: drop it and read more
++      else
++	outputs_write(pb_session.buffer, nbytes, nsamples, &pb_session.quality, &pb_session.pts);
+ 
+       if (nbytes < pb_session.bufsize)
+ 	{
+@@ -1370,6 +1408,16 @@ playback_cb(int fd, short what, void *arg)
+ 	  if (i == 1 && pb_session.read_deficit > pb_session.bufsize)
+ 	    i = 2;
+ 	}
++
++      if (pb_session.has_next_pts)
++	{
++	  pb_session.pts = pb_session.next_pts;
++	  pb_session.has_next_pts = false;
++	}
++
++      // The source's clock sets the pace, not ours
++      if (pb_session.is_timed && i == 1 && timed_lag_ms() > TIMED_CATCH_UP_MS)
++	i = 2;
+     }
+ 
+   if (pb_session.read_deficit_max && pb_session.read_deficit > pb_session.read_deficit_max)

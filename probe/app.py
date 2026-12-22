@@ -1,7 +1,8 @@
-"""airplay-router, step 1: how far ahead of play time do Apple devices send audio?
+"""airplay-router: a virtual AirPlay speaker that measures the sender's lead time and relays its audio.
 
 Runs the AirPlay 2 receiver (dbus, avahi, nqptp, a patched shairport-sync), collects the timing
-events it sends, and serves the results on a small web page. Standard library only.
+events it sends, and serves the results on a small web page. With SENDER set, the audio also goes to
+the sender's container (see relay.py and sender.py). Standard library only.
 """
 
 import json
@@ -17,6 +18,8 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import relay
+
 VERSION = os.environ.get("VERSION", "dev")
 PORT = int(os.environ.get("PORT") or 8091)
 AIRPLAY_PORT = int(os.environ.get("AIRPLAY_PORT") or 7000)
@@ -24,6 +27,8 @@ NAME = os.environ.get("NAME") or "Maison (test)"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 RUN_DIR = Path(os.environ.get("RUN_DIR", "/run/probe"))
 HERE = Path(__file__).parent
+SENDER = os.environ.get("SENDER", "").strip()  # address of the sender's container
+RELAY_LEAD = 1.3  # seconds: how long before its play time the audio goes to the sender
 
 BUCKET_MS = 5  # width of the lead time histogram's buckets
 CRAZY_MS = 20_000  # beyond this the clocks are not in step yet: not a measurement
@@ -273,6 +278,7 @@ class Probe:
         self.senders = {}  # connection number -> what the sender says about itself
         self.log = deque(maxlen=1000)
         self.wire = Wire(AIRPLAY_PORT)
+        self.forwarder = relay.Forwarder(SENDER, self.add_log) if SENDER else None
         self.load()
         self.write_latency()
 
@@ -310,6 +316,10 @@ class Probe:
         return (self.past + current)[-MAX_SESSIONS:]
 
     def event(self, event):
+        if self.forwarder and event["ev"] == "session":
+            self.forwarder.session()
+        elif self.forwarder and event["ev"] == "volume":
+            self.forwarder.set_volume(event["db"])
         with self.lock:
             kind, connection = event["ev"], event["conn"]
             if kind == "packet":
@@ -369,6 +379,15 @@ class Probe:
                     self.current.label = self.label
             self.save()
 
+    def post(self, path, values):
+        if path == "/api/settings":
+            self.settings(values)
+        elif path == "/api/clear":
+            self.clear()
+        else:
+            return False
+        return True
+
     def clear(self):
         with self.lock:
             self.past, self.current = [], None
@@ -421,7 +440,7 @@ def listen(probe, run_dir):
     return receiver
 
 
-def make_handler(probe):
+def make_handler(probe, page=HERE / "index.html"):
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, body, content_type="application/json"):
             if not isinstance(body, bytes):
@@ -435,7 +454,7 @@ def make_handler(probe):
 
         def do_GET(self):
             if self.path == "/":
-                self.reply(200, (HERE / "index.html").read_bytes(), "text/html")
+                self.reply(200, page.read_bytes(), "text/html")
             elif self.path == "/api/state":
                 self.reply(200, probe.state())
             elif self.path == "/report.txt":
@@ -451,13 +470,9 @@ def make_handler(probe):
                 values = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if not isinstance(values, dict):
                     raise ValueError("an object is expected")
-                if self.path == "/api/settings":
-                    probe.settings(values)
-                elif self.path == "/api/clear":
-                    probe.clear()
-                else:
+                if not probe.post(self.path, values):
                     return self.reply(404, {"error": "not found"})
-            except (ValueError, TypeError) as error:
+            except (ValueError, TypeError, KeyError) as error:
                 return self.reply(400, {"error": str(error)})
             self.reply(200, probe.state())
 
@@ -472,43 +487,57 @@ def quote(text):
     return "".join(c for c in text if c >= " ").replace("\\", "\\\\").replace('"', '\\"')
 
 
-def write_configs(interface):
+def chosen_interface():
+    return os.environ.get("INTERFACE") or default_route_interface(Path("/proc/net/route").read_text())
+
+
+def write_avahi_config(interface, host):
     # Avahi: one interface only. On Unraid it would otherwise also publish the addresses of the
     # Docker bridges, which phones can't reach. IPv4 only, to keep the test simple.
     allow = f"allow-interfaces={interface}\n" if interface else ""
     Path("/etc/avahi/avahi-daemon.conf").write_text(
-        "[server]\nhost-name=airplay-router\nuse-ipv4=yes\nuse-ipv6=no\n"
+        f"[server]\nhost-name={host}\nuse-ipv4=yes\nuse-ipv6=no\n"
         f"{allow}[publish]\npublish-hinfo=no\npublish-workstation=no\n"
     )
-    # blockaudio without a reader: the audio is thrown away, nothing is played.
+
+
+def write_receiver_config():
+    # blockaudio without a reader (no SENDER): the audio is thrown away, nothing is played.
+    # The sender's volume goes to the speakers, so the audio itself is left at full scale.
+    lead = RELAY_LEAD if SENDER else 0.1
     # The long decoded buffer lets the lead of buffered streams be measured up to 5 seconds.
     Path("/etc/shairport-sync.conf").write_text(
         f'general = {{\n  name = "{quote(NAME)[:50]}";\n  port = {AIRPLAY_PORT};\n'
         '  output_backend = "blockaudio";\n  mdns_backend = "avahi";\n'
-        "  audio_backend_buffer_desired_length_in_seconds = 0.1;\n"
+        '  ignore_volume_control = "yes";\n'
+        f"  audio_backend_buffer_desired_length_in_seconds = {lead};\n"
         "  audio_decoded_buffer_desired_length_in_seconds = 5.0;\n};\n"
-        'blockaudio = { name = "/run/probe/audio"; };\n'
+        f'blockaudio = {{ name = "/run/probe/audio"; output_format = "S16_LE"; output_rate = {relay.RATE}; }};\n'
     )
 
 
 class Services:
     """Starts the daemons in order, copies their output to the log and restarts them."""
 
-    COMMANDS = [
+    BUS = [
         ("dbus", ["dbus-daemon", "--system", "--nofork", "--nopidfile"]),
         ("avahi", ["avahi-daemon", "--no-chroot", "--no-drop-root"]),
+    ]
+    COMMANDS = [
+        *BUS,
         ("nqptp", ["nqptp"]),
         ("shairport", ["shairport-sync", "-v"]),
     ]
 
-    def __init__(self, probe):
+    def __init__(self, probe, commands=COMMANDS):
         self.probe = probe
+        self.commands = commands
         self.processes = {}
         self.stopping = False
         self.conflict = False
 
     def start(self):
-        for name, command in self.COMMANDS:
+        for name, command in self.commands:
             threading.Thread(target=self.run, args=(name, command), daemon=True).start()
             time.sleep(1)
 
@@ -540,29 +569,42 @@ def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     probe = Probe(DATA_DIR, RUN_DIR)
-    interface = os.environ.get("INTERFACE") or default_route_interface(
-        Path("/proc/net/route").read_text()
-    )
+    interface = chosen_interface()
     probe.add_log("probe", f"airplay-router {VERSION}, interface {interface or 'any'}")
-    write_configs(interface)
+    write_avahi_config(interface, "airplay-router")
+    write_receiver_config()
+    if probe.forwarder:
+        probe.forwarder.start("/run/probe/audio")
+        probe.add_log("probe", f"relaying to the sender {SENDER}")
     listen(probe, RUN_DIR)
     probe.wire.listen(probe.add_log)
-    services = Services(probe)
-    server = ThreadingHTTPServer(("", PORT), make_handler(probe))
+
+    def save():
+        with probe.lock:
+            probe.save()
+
+    serve(probe, Services(probe), HERE / "index.html", save)
+
+
+def serve(probe, services, page, save=lambda: None):
+    server = ThreadingHTTPServer(("", PORT), make_handler(probe, page))
 
     def stop(*_):
         services.stop()
-        with probe.lock:
-            probe.save()
+        save()
         os._exit(0)
 
-    # the handler runs in the main thread, which never holds probe.lock: it only serves
+    # the handler runs in the main thread, which never holds a lock: it only serves
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     services.start()
-    probe.add_log("probe", f"web page on port {PORT}")
+    probe.add_log("page", f"on port {PORT}")
     server.serve_forever()
 
 
 if __name__ == "__main__":
+    if os.environ.get("ROLE") == "sender":
+        import sender
+
+        sys.exit(sender.main())
     sys.exit(main())

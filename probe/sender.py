@@ -1,0 +1,145 @@
+"""The sender's container (ROLE=sender): OwnTone plays what the receiver sends on the chosen speakers.
+
+Its web page chooses the speakers. Standard library only.
+"""
+
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import app
+import relay
+
+OWNTONE = "http://127.0.0.1:3689"
+PIPE_DIR = Path("/run/relay")
+# How long before its play time OwnTone takes a chunk in: more than Wi-Fi speakers need (about
+# 250 ms), less than what the receiver sends ahead (app.RELAY_LEAD).
+BUFFER_MS = 1000
+
+
+class Sender:
+    def __init__(self, data_dir):
+        self.lock = threading.RLock()
+        self.file = data_dir / "sender.json"
+        self.fixed = set()  # speakers whose volume something else drives, e.g. wiim-volsync
+        self.log = deque(maxlen=600)
+        self.volume = None
+        self.new_session = True
+        self.receiver = relay.Receiver(str(PIPE_DIR / "router.timed"), BUFFER_MS, self.control, self.add_log)
+        try:
+            self.fixed = {str(i) for i in json.loads(self.file.read_text())["fixed"]}
+        except FileNotFoundError:
+            pass
+        except (ValueError, KeyError, TypeError) as error:
+            self.add_log("sender", f"{self.file} can't be read: {error!r}")
+
+    def add_log(self, source, line):
+        self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
+        print(f"{source}: {line}", flush=True)
+
+    def ask(self, path, method="GET", body=None):
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(OWNTONE + path, data, {"Content-Type": "application/json"}, method=method)
+        with urllib.request.urlopen(request, timeout=5) as response:
+            answer = response.read()
+        return json.loads(answer) if answer else None
+
+    def speakers(self):
+        """The AirPlay speakers, without the relay's own input: that would be a loop."""
+        try:
+            outputs = self.ask("/api/outputs")["outputs"]
+        except (OSError, ValueError, KeyError):
+            return None  # OwnTone is starting
+        return [
+            {"id": o["id"], "name": o["name"], "type": o["type"], "selected": o["selected"],
+             "volume": o["volume"], "offset_ms": o["offset_ms"], "follow": o["id"] not in self.fixed}
+            for o in outputs
+            if o["type"].startswith("AirPlay") and o["name"] != app.NAME
+        ]
+
+    def control(self, values):
+        if values.get("session"):
+            self.new_session = True
+        if "volume" in values:
+            self.volume = int(values["volume"])
+            self.apply_volume(everyone=self.new_session)
+            self.new_session = False
+
+    def apply_volume(self, everyone=False):
+        """`everyone`: OwnTone sends a volume to each speaker when it connects, so none may be
+        left with an old, maybe loud, one. After that the fixed speakers are left alone."""
+        for speaker in self.speakers() or []:
+            if (speaker["follow"] or everyone) and speaker["volume"] != self.volume:
+                self.put(speaker["id"], {"volume": self.volume})
+
+    def put(self, speaker, values):
+        try:
+            self.ask(f"/api/outputs/{speaker}", "PUT", values)
+        except OSError as error:
+            self.add_log("sender", f"OwnTone refused {values} for speaker {speaker}: {error}")
+
+    def change(self, values):
+        speaker = values["id"]
+        if speaker not in [s["id"] for s in self.speakers() or []]:
+            raise ValueError("unknown speaker")
+        if "follow" in values:
+            with self.lock:
+                (self.fixed.discard if values["follow"] is True else self.fixed.add)(speaker)
+                self.file.write_text(json.dumps({"fixed": sorted(self.fixed)}))
+        if type(values.get("offset_ms")) is int and -400 <= values["offset_ms"] <= 1000:
+            self.put(speaker, {"offset_ms": values["offset_ms"]})
+        if type(values.get("selected")) is bool:
+            if values["selected"] and self.volume is not None:
+                self.put(speaker, {"volume": self.volume})
+            self.put(speaker, {"selected": values["selected"]})
+
+    def state(self):
+        r = self.receiver
+        return {"version": app.VERSION, "speakers": self.speakers(), "playing": r.fd is not None,
+                "lead_ms": r.lead_ms, "written": r.written, "late": r.late, "volume": self.volume,
+                "log": list(self.log)[-60:]}
+
+    def report(self):
+        state = self.state()
+        state.pop("log")
+        speakers = [json.dumps(s, ensure_ascii=False) for s in state.pop("speakers") or ["OwnTone doesn't answer"]]
+        return "\n".join([f"airplay-router sender {app.VERSION}, {time.strftime('%Y-%m-%d %H:%M:%S')}",
+                          json.dumps(state), *speakers, "", "--- log ---", *list(self.log), ""])
+
+    def post(self, path, values):
+        if path != "/api/speaker":
+            return False
+        self.change(values)
+        return True
+
+
+def write_config(data_dir):
+    cache = data_dir / "owntone"
+    cache.mkdir(parents=True, exist_ok=True)
+    Path("/etc/owntone.conf").write_text(
+        f'general {{\n  uid = "root"\n  db_path = "{cache}/songs3.db"\n  cache_dir = "{cache}"\n'
+        f'  logfile = "/dev/null"\n  loglevel = info\n  trusted_networks = {{ "localhost" }}\n'
+        f'  start_buffer_ms = {BUFFER_MS}\n}}\n'
+        f'library {{\n  name = "airplay-router"\n  port = 3689\n  directories = {{ "{PIPE_DIR}" }}\n'
+        f"  pipe_autostart = true\n  pipe_sample_rate = {relay.RATE}\n  pipe_bits_per_sample = 16\n}}\n"
+        "mpd {\n  port = 0\n}\n"
+    )
+
+
+def main():
+    app.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    PIPE_DIR.mkdir(parents=True, exist_ok=True)
+    sender = Sender(app.DATA_DIR)
+    interface = app.chosen_interface()
+    sender.add_log("sender", f"airplay-router sender {app.VERSION}, interface {interface or 'any'}")
+    app.write_avahi_config(interface, "airplay-router-sender")
+    write_config(app.DATA_DIR)
+    sender.receiver.start()  # creates the pipe before OwnTone looks for it
+    services = app.Services(sender, [*app.Services.BUS, ("owntone", ["owntone", "-f", "-c", "/etc/owntone.conf"])])
+    app.serve(sender, services, app.HERE / "sender.html")

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AirPlay router: speakers</title>
+<style>
+:root { color-scheme: light dark; --bg:#f5f5f7; --card:#fff; --text:#1d1d1f; --soft:#6e6e73; --line:#d2d2d7; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111; --card:#1d1d1f; --text:#f5f5f7; --soft:#a1a1a6; --line:#3a3a3c; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system,system-ui,sans-serif; }
+main { max-width:760px; margin:auto; padding:20px 16px 60px; }
+h1 { font-size:22px; margin:0 0 4px; } p { margin:0 0 10px; } .soft { color:var(--soft); font-size:14px; }
+section { background:var(--card); border-radius:14px; padding:16px; margin-top:14px; }
+.speaker { border-top:1px solid var(--line); padding:12px 0; } .speaker:first-child { border:0; }
+label { display:flex; align-items:center; gap:10px; min-height:32px; } .name { font-weight:600; font-size:17px; }
+.more { padding-left:30px; } input[type=checkbox] { width:20px; height:20px; margin:0; }
+input[type=number] { width:90px; font:inherit; padding:6px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:inherit; }
+a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:260px; overflow:auto; }
+</style>
+</head>
+<body>
+<main>
+  <h1 data-t="title"></h1>
+  <p class="soft"><span data-t="intro"></span> <span id="version"></span></p>
+  <section><p id="status" role="status"></p><div id="speakers"></div></section>
+  <section><p class="soft" data-t="help"></p><a href="/report.txt" target="_blank" data-t="report"></a></section>
+  <section><details><summary data-t="log"></summary><pre id="log"></pre></details></section>
+</main>
+<script>
+const T = {
+  en: { title:"Relay speakers", intro:"What the virtual speaker receives is played here, in sync.", follow:"Follows the sender's volume",
+    offset:"Offset (ms)", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
+    late:"late chunks", help:"Untick the volume for a speaker that something else drives, such as a WiiM with wiim-volsync.",
+    report:"Full report", log:"Log", offline:"The container doesn't answer." },
+  fr: { title:"Enceintes du relais", intro:"Ce que reçoit l'enceinte virtuelle est joué ici, en synchro.", follow:"Suit le volume de l'émetteur",
+    offset:"Décalage (ms)", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
+    late:"blocs en retard", help:"Décoche le volume pour une enceinte pilotée par autre chose, comme un WiiM avec wiim-volsync.",
+    report:"Rapport complet", log:"Journal", offline:"Le conteneur ne répond pas." },
+};
+const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ = id => document.getElementById(id);
+document.documentElement.lang = lang;
+document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
+let shown = "";
+async function change(values) {
+  const r = await fetch("/api/speaker", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(values) });
+  shown = ""; if (r.ok) show(await r.json());
+}
+function field(type, text, className) {
+  const label = document.createElement("label"), input = document.createElement("input"), span = document.createElement("span");
+  input.type = type; span.textContent = text; label.className = className;
+  label.append(...(type == "checkbox" ? [input, span] : [span, input]));
+  return [label, input];
+}
+function speaker(s) {
+  const div = document.createElement("div"); div.className = "speaker";
+  const [name, on] = field("checkbox", s.name, "name"), [follow, f] = field("checkbox", t.follow, "more"), [offset, o] = field("number", t.offset, "more");
+  on.checked = s.selected; on.onchange = () => change({ id:s.id, selected:on.checked });
+  f.checked = s.follow; f.onchange = () => change({ id:s.id, follow:f.checked });
+  o.value = s.offset_ms; o.min = -400; o.max = 1000; o.step = 5; o.onchange = () => change({ id:s.id, offset_ms:Number(o.value) });
+  div.append(name, follow, offset);
+  return div;
+}
+function show(s) {
+  $("version").textContent = `(${s.version})`;
+  $("status").textContent = !s.speakers ? t.starting : s.playing ? `${t.playing}${s.late ? ` · ${s.late} ${t.late}` : ""}` : t.idle;
+  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.offset_ms]));
+  if (key != shown && document.activeElement?.type != "number") {
+    shown = key;
+    $("speakers").replaceChildren(...(s.speakers?.length ? s.speakers.map(speaker) : [s.speakers ? t.none : ""]));
+  }
+  $("log").textContent = s.log.join("\n");
+}
+async function refresh() {
+  try { show(await (await fetch("/api/state")).json()); } catch { $("status").textContent = t.offline; }
+  setTimeout(refresh, 1500);
+}
+refresh();
+</script>
+</body>
+</html>
