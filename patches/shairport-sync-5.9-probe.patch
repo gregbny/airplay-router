@@ -12,7 +12,7 @@ index 72f83c8..3cef59b 100644
    rtsp.c \
    mdns/mdns.c mdns/mdns_record.c mdns/mdns_record_set.c mdns/mdns_registry.c mdns/mdns_services.c \
 diff --git a/ap2_buffered_audio_processor.c b/ap2_buffered_audio_processor.c
-index 9d79a5a..228f117 100644
+index 9d79a5a..cf334dd 100644
 --- a/ap2_buffered_audio_processor.c
 +++ b/ap2_buffered_audio_processor.c
 @@ -24,6 +24,7 @@
@@ -28,11 +28,20 @@ index 9d79a5a..228f117 100644
              //            && (audio_decoded_buffer_below_desired_length != 0)
              very_early_packets_signalled = 0; // reset very early packet warning signaller
 +            // this is reached once for each block
-+            probe_event("{\"ev\":\"packet\",\"conn\":%d,\"type\":103,\"lead\":%.3f}",
-+                        conn->connection_number, lead_time * 1E-6);
++            probe_event("{\"ev\":\"packet\",\"conn\":%d,\"type\":103,\"lead\":%.3f,\"rtp\":%u}",
++                        conn->connection_number, lead_time * 1E-6, timestamp);
  
              // try to identify blocks that are timed to before the last buffer, and drop 'em
              int64_t time_from_last_buffer_time =
+@@ -786,6 +790,8 @@ void *rtp_buffered_audio_processor(void *arg) {
+                          seq_no, 1.0 * lead_time * 1E-9,
+                          config.audio_decoded_buffer_desired_length);
+               very_early_packets_signalled = 1;
++              probe_event("{\"ev\":\"early\",\"conn\":%d,\"lead\":%.3f,\"rtp\":%u}",
++                          conn->connection_number, lead_time * 1E-6, timestamp);
+             }
+             usleep(((1000000 * conn->frames_per_packet) / conn->input_rate) *
+                    2); // wait for approximately the length of two packets
 diff --git a/player.h b/player.h
 index dc1fedd..7f8fca0 100644
 --- a/player.h
@@ -237,7 +246,7 @@ index 0000000..b436b44
 +void probe_plist_event(const char *type, int connection, plist_t dict, const char *const *only);
 +#endif
 diff --git a/rtp.c b/rtp.c
-index 56bb974..0275cff 100644
+index 56bb974..24a75ae 100644
 --- a/rtp.c
 +++ b/rtp.c
 @@ -25,6 +25,7 @@
@@ -248,7 +257,16 @@ index 56bb974..0275cff 100644
  #include "rtp.h"
  #include "common.h"
  #include "utilities/rtsp_message_utilities.h"
-@@ -1800,6 +1801,12 @@ void *rtp_ap2_control_receiver(void *arg) {
+@@ -1538,6 +1539,8 @@ static int get_ptp_anchor_local_time_info_extended(rtsp_conn_info *conn,
+         break;
+       }
+       conn->clock_status = response;
++      probe_event("{\"ev\":\"clock\",\"conn\":%d,\"status\":%d,\"clock\":\"%" PRIx64 "\"}",
++                  conn->connection_number, response, actual_clock_id);
+     }
+ 
+     if ((clock_status_t)response == clock_ok) {
+@@ -1800,6 +1803,12 @@ void *rtp_ap2_control_receiver(void *arg) {
                    net_source_latency +
                    (int32_t)(config.audio_backend_latency_offset * conn->input_rate);
  
@@ -261,7 +279,7 @@ index 56bb974..0275cff 100644
                if (net_latency <= 0) {
                  if (conn->latency_warning_issued == 0) {
                    warn("The stream latency (%g seconds) is too short to accommodate an audio "
-@@ -1915,6 +1922,11 @@ void *rtp_realtime_audio_receiver(void *arg) {
+@@ -1915,6 +1924,11 @@ void *rtp_realtime_audio_receiver(void *arg) {
          if (1) {
            int32_t seqno = decipher_player_put_packet(packet + 2, nread - 2, conn);
            if (seqno >= 0) {
@@ -274,7 +292,7 @@ index 56bb974..0275cff 100644
                last_seqno = seqno;
              } else {
 diff --git a/rtsp.c b/rtsp.c
-index b38a916..5cfca0a 100644
+index b38a916..a2102a0 100644
 --- a/rtsp.c
 +++ b/rtsp.c
 @@ -53,6 +53,7 @@
@@ -317,7 +335,38 @@ index b38a916..5cfca0a 100644
      // Create a dictionary of supported formats for the bufferStream
      uint64_t bufferStreamFormats = 0L;
      // bufferStreamFormats = 0xF7FE000E00000000; // don't know what these do (from the HPm)
-@@ -1635,11 +1652,13 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+@@ -1501,6 +1518,9 @@ void handle_flushbuffered(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+       debug_conn(4, conn, "flushUntilTS is %" PRId64 ".", flushUntilTS);
+     }
+ 
++    probe_event("{\"ev\":\"flush\",\"conn\":%d,\"now\":%s,\"until_rtp\":%u}",
++                conn->connection_number, flushFromValid == 0 ? "true" : "false",
++                (uint32_t)flushUntilTS);
+     pthread_mutex_lock(&conn->flush_mutex);
+ 
+     if (flushFromValid == 0) {
+@@ -1615,6 +1635,20 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+ 
+       // Store the raw anchor; apply the latency offset when it is used.
+       set_ptp_anchor_info(conn, conn->networkTimeTimelineID, anchorRTPTime, anchorTimeNanoseconds);
++      {
++        // where the sender wants to be on the timeline: "ahead" is unknown until the clock is ready
++        uint32_t probe_rtp = 0;
++        uint64_t probe_time = 0;
++        if (get_ptp_anchor_local_time_info(conn, &probe_rtp, &probe_time) == clock_ok)
++          probe_event("{\"ev\":\"anchor\",\"conn\":%d,\"rtp\":%u,\"clock\":\"%" PRIx64
++                      "\",\"ahead\":%.3f}",
++                      conn->connection_number, anchorRTPTime, conn->networkTimeTimelineID,
++                      (int64_t)(probe_time - get_absolute_time_in_ns()) * 1E-6);
++        else
++          probe_event("{\"ev\":\"anchor\",\"conn\":%d,\"rtp\":%u,\"clock\":\"%" PRIx64
++                      "\",\"ahead\":null}",
++                      conn->connection_number, anchorRTPTime, conn->networkTimeTimelineID);
++      }
+     }
+ 
+     item = plist_dict_get_item(messagePlist, "rate");
+@@ -1635,11 +1669,13 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
          send_ssnc_metadata('pres', NULL, 0, 1); // resume -- contains cancellation points
  #endif
          conn->ap2_play_enabled = 1;
@@ -331,7 +380,7 @@ index b38a916..5cfca0a 100644
  #ifdef CONFIG_METADATA
          /* The TCP reader can remain asleep throughout a pause and resume. */
          reset_input_bitrate(conn);
-@@ -2400,6 +2419,7 @@ void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
+@@ -2400,6 +2436,7 @@ void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
  
  void handle_teardown_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
                         rtsp_message *resp) {
@@ -339,7 +388,7 @@ index b38a916..5cfca0a 100644
  
    debug_conn(4, conn, "TEARDOWN (AP2) %s Content-Length %d", req->path, req->contentlength);
    debug_log_rtsp_message_conn(conn, 4, "TEARDOWN (AP2)", req);
-@@ -2685,6 +2705,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+@@ -2685,6 +2722,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
              }
    
    #ifdef CONFIG_MRP_RELAY
@@ -352,7 +401,7 @@ index b38a916..5cfca0a 100644
              // See if the sender says it supports relays. If it doesn't say so, or says it doesn't,
              // the Relay flag (bit 11) will not be set when this connection gets the play lock.
              conn->sender_supports_relay = 0;
-@@ -3168,6 +3194,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+@@ -3168,6 +3211,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
            }
      
            plist_dict_set_item(stream0dict, "controlPort", plist_new_uint(conn->local_ap2_control_port));
@@ -366,3 +415,11 @@ index b38a916..5cfca0a 100644
      
            plist_array_append_item(streams_array, stream0dict);
            plist_dict_set_item(setupResponsePlist, "streams", streams_array);
+@@ -4287,6 +4337,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
+     int oldState;
+     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState);
+     debug_conn(3, conn, "rtsp_conversation_thread_func_cleanup_function called.");
++    probe_event("{\"ev\":\"end\",\"conn\":%d}", conn->connection_number);
+ 
+ #ifdef CONFIG_AIRPLAY_2
+     // Nothing on the event channel times out, so a thread sending on it (perhaps another

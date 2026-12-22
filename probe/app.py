@@ -32,6 +32,8 @@ MAX_ANNOUNCED_MS = 5000
 GOOD_MS = 500
 TIGHT_MS = 300
 START_SECONDS = 2  # a start that has not built up its lead by then never will
+GAP_SECONDS = 1  # longer than this without a packet while playing is a hole in the stream
+JUMP_MS = 500  # a lead that changes by more than this from one packet to the next is odd
 
 # Avahi claims the reverse name of its address for itself alone, so two of them (the host's and
 # ours) can't share one IP address: ours would change its name for ever and never announce.
@@ -91,6 +93,37 @@ class Session:
         self.last = None
         self.packets = 0
         self.ignored = 0
+        self.early = []  # leads too long to be measured: the player holds the audio back
+        self.gaps = []  # seconds without a packet while playing
+        self.cut = False  # the connection ended while playing
+        self.play_time = None  # start of play, on the probe's clock; None when paused
+        self.packet_time = None  # last packet since then
+        self.played = False
+
+    def play(self, now):
+        self.waiting_start = True
+        self.played = True
+        self.play_time, self.packet_time = now, None
+
+    def pause(self):
+        self.play_time = self.packet_time = None
+
+    def end(self):
+        self.cut = self.play_time is not None
+        self.pause()
+
+    def oddity(self, lead, now, rtp):
+        """What to log about this packet: a hole in the stream or a jump of the lead."""
+        previous, self.packet_time = self.packet_time, now
+        if previous is None or self.last is None:
+            return None
+        gap = now - previous
+        if gap > GAP_SECONDS:
+            if self.play_time is not None:  # a realtime stream doesn't say when it is paused
+                self.gaps.append(round(gap, 1))
+        elif abs(lead - self.last) <= JUMP_MS or self.start_time is not None:
+            return None
+        return f"lead {self.last:.0f} -> {lead:.0f} ms after {gap:.2f} s without a packet, rtp {rtp}"
 
     def packet(self, lead, now):
         if abs(lead) > CRAZY_MS:
@@ -123,6 +156,8 @@ class Session:
         return percentile(self.histogram, 0.01)
 
     def verdict(self):
+        if self.played and not self.packets and (self.early or self.play_time is None):
+            return "stuck"
         usable = self.usable()
         if usable is None or sum(self.histogram.values()) < 200:
             return "wait"
@@ -148,6 +183,9 @@ class Session:
             "verdict": self.verdict(),
             "packets": self.packets,
             "ignored": self.ignored,
+            "early": self.early[-20:],
+            "gaps": self.gaps[-20:],
+            "cut": self.cut,
         }
 
 
@@ -164,7 +202,7 @@ class Probe:
         self.past = []  # finished sessions, as dictionaries
         self.current = None
         self.senders = {}  # connection number -> what the sender says about itself
-        self.log = deque(maxlen=400)
+        self.log = deque(maxlen=1000)
         self.load()
         self.write_latency()
 
@@ -197,7 +235,7 @@ class Probe:
         print(f"{source}: {line}", flush=True)
 
     def all_sessions(self):
-        current = [self.current.as_dict()] if self.current and self.current.packets else []
+        current = [self.current.as_dict()] if self.current and (self.current.packets or self.current.played) else []
         return (self.past + current)[-MAX_SESSIONS:]
 
     def event(self, event):
@@ -205,7 +243,12 @@ class Probe:
             kind, connection = event["ev"], event["conn"]
             if kind == "packet":
                 if self.current and self.current.connection == connection:
-                    self.current.packet(event["lead"], self.clock())
+                    now = self.clock()
+                    if abs(event["lead"]) <= CRAZY_MS:
+                        oddity = self.current.oddity(event["lead"], now, event.get("rtp"))
+                        if oddity:
+                            self.add_log("probe", f"#{self.current.number}: {oddity}")
+                    self.current.packet(event["lead"], now)
                 return
             if kind == "sender":
                 self.senders = {connection: event["values"]}
@@ -227,8 +270,14 @@ class Probe:
                 elif kind == "sender_latency" and event["rate"]:
                     self.current.sender_latency = round(event["frames"] * 1000 / event["rate"])
                 elif kind == "play":
-                    self.current.waiting_start = True
+                    self.current.play(self.clock())
+                elif kind == "early":
+                    self.current.early.append(round(event["lead"]))
                 elif kind in ("pause", "teardown"):
+                    self.current.pause()
+                    self.save()
+                elif kind == "end":
+                    self.current.end()
                     self.save()
             self.add_log("event", json.dumps(event, ensure_ascii=False))
 
@@ -273,6 +322,7 @@ class Probe:
                     f"#{s['number']} [{s['label'] or '-'}] {s['type']} announced={s['announced']}"
                     f" -> {s['verdict']}: usable={s['usable']} median={s['median']}"
                     f" min={s['minimum']} starts={s['starts']} ready={s.get('ready')} sender_latency={s['sender_latency']}"
+                    f" early={s.get('early')} gaps={s.get('gaps')} cut={s.get('cut')}"
                     f" packets={s['packets']} ignored={s['ignored']}"
                 )
                 lines.append(f"   sender={json.dumps(s['sender'], ensure_ascii=False)}")

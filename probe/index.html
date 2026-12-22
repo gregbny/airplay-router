@@ -16,7 +16,7 @@ h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:0 0 10px; }
 p { margin:0 0 10px; } .soft { color:var(--soft); font-size:14px; }
 section { background:var(--card); border-radius:14px; padding:16px; margin-top:14px; }
 .big { font-size:46px; font-weight:600; font-variant-numeric:tabular-nums; line-height:1.1; }
-.good { color:var(--good); } .tight { color:var(--tight); } .bad { color:var(--bad); }
+.good { color:var(--good); } .tight { color:var(--tight); } .bad, .stuck { color:var(--bad); }
 label { display:block; font-weight:600; margin-bottom:6px; }
 input { width:100%; font:inherit; padding:10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:inherit; }
 .choices { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
@@ -63,6 +63,7 @@ const T = {
   en: { title:"How far ahead does the audio arrive?", intro:"This test speaker plays nothing. Choose it as the AirPlay output:",
     now:"Current stream", idle:"No audio at the moment.", label:"What are you testing?",
     labelHelp:"Fill this in before you select the speaker. The name goes to the next stream.",
+    stuck:"Nothing playable: the audio is dated too far ahead.", early:"dated too far ahead", gaps:"holes", cut:"connection cut",
     announced:"Latency announced to the sender", none:"None",
     announcedHelp:"After a change, deselect the speaker and select it again.",
     sessions:"Measurements", empty:"None yet.", report:"Full report", clear:"Delete all", log:"Log",
@@ -72,6 +73,7 @@ const T = {
   fr: { title:"Avec quelle avance le son arrive-t-il ?", intro:"Cette enceinte de test ne joue aucun son. Choisis-la comme sortie AirPlay :",
     now:"Flux en cours", idle:"Pas de son pour le moment.", label:"Que testes-tu ?",
     labelHelp:"À remplir avant de choisir l'enceinte. Le nom est donné au prochain flux.",
+    stuck:"Rien de jouable : le son est daté trop loin dans le futur.", early:"daté trop en avance", gaps:"trous", cut:"connexion coupée",
     announced:"Latence annoncée à l'émetteur", none:"Aucune",
     announcedHelp:"Après un changement, désélectionne l'enceinte puis choisis-la de nouveau.",
     sessions:"Mesures", empty:"Aucune pour l'instant.", report:"Rapport complet", clear:"Tout effacer", log:"Journal",
@@ -107,7 +109,9 @@ function line(s) {
   const info = document.createElement("div"); info.className = "soft";
   info.textContent = [t[s.type] || s.type, s.sender.model, `${t.says} ${ms(s.announced)}`, `${t.median} ${ms(s.median)}`,
     `${t.min} ${ms(s.minimum)}`, s.starts.length ? `${t.starts} ${s.starts.join(", ")} ms` : "",
-    s.ready?.length ? `${t.ready} ${s.ready.map(r => r == null ? t.never : r).join(", ")} ms` : ""].filter(Boolean).join(" · ");
+    s.ready?.length ? `${t.ready} ${s.ready.map(r => r == null ? t.never : r).join(", ")} ms` : "",
+    s.early?.length ? `${t.early} ${s.early.join(", ")} ms` : "", s.gaps?.length ? `${t.gaps} ${s.gaps.join(", ")} s` : "",
+    s.cut ? t.cut : ""].filter(Boolean).join(" · ");
   div.append(row, info);
   return div;
 }
@@ -115,10 +119,10 @@ function show(s) {
   $("name").textContent = s.name; $("version").textContent = `(${s.version})`;
   if (document.activeElement !== $("label")) $("label").value = s.label;
   document.querySelectorAll("#choices button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v == s.announced));
-  const c = s.sessions.at(-1), live = c && s.now - c.last_packet < 3;
+  const c = s.sessions.at(-1), live = c && c.last_packet && s.now - c.last_packet < 3;
   $("lead").textContent = live ? ms(c.last) : "–";
   $("lead").className = "big " + (live ? c.verdict : "");
-  $("verdict").textContent = live ? t[c.verdict] : t.idle;
+  $("verdict").textContent = live || c?.verdict == "stuck" ? t[c.verdict] : t.idle;
   $("detail").textContent = live ? `${t[c.type] || c.type} · ${t.median} ${ms(c.median)} · ${t.min} ${ms(c.minimum)}` : "";
   $("sessions").replaceChildren(...(s.sessions.length ? s.sessions.toReversed().map(line) : [t.empty]));
   $("log").textContent = s.log.join("\n");

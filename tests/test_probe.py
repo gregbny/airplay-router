@@ -31,7 +31,7 @@ class ProbeTest(unittest.TestCase):
         self.probe.event({"ev": "session", "conn": connection, "type": kind, "announced": 0})
         for lead in leads:
             self.probe.event({"ev": "packet", "conn": connection, "type": kind, "lead": lead})
-        return self.probe.state()["sessions"][-1]
+        return (self.probe.state()["sessions"] or [None])[-1]
 
     def test_verdicts(self):
         self.assertEqual(self.stream([1900.0] * 1000)["verdict"], "good")
@@ -53,6 +53,43 @@ class ProbeTest(unittest.TestCase):
         self.probe.event({"ev": "play", "conn": 1})
         self.probe.event({"ev": "packet", "conn": 1, "type": 96, "lead": 800.0})
         self.assertEqual(self.probe.state()["sessions"][-1]["starts"], [600, 800])
+
+    def test_audio_dated_too_far_ahead_is_shown(self):
+        self.stream([])
+        self.assertEqual(self.probe.state()["sessions"], [])
+        self.probe.event({"ev": "play", "conn": 1})
+        self.probe.event({"ev": "early", "conn": 1, "lead": 19365.9, "rtp": 7})
+        session = self.probe.state()["sessions"][-1]
+        self.assertEqual((session["verdict"], session["early"]), ("stuck", [19366]))
+        self.stream([600.0])  # still listed once the next stream has begun
+        self.assertEqual(len(self.probe.state()["sessions"]), 2)
+        self.assertIn("early=[19366]", self.probe.report())
+
+    def test_holes_jumps_and_cuts(self):
+        self.stream([])
+        self.probe.event({"ev": "play", "conn": 1})
+        packet = {"ev": "packet", "conn": 1, "type": 103, "rtp": 9}
+        for lead in [5000.0] * 3:
+            self.probe.event(packet | {"lead": lead})
+        self.now += 11
+        self.probe.event(packet | {"lead": -5800.0})
+        self.probe.event(packet | {"lead": 4000.0})
+        self.probe.event({"ev": "end", "conn": 1})
+        session = self.probe.state()["sessions"][-1]
+        self.assertEqual((session["gaps"], session["cut"]), ([11.0], True))
+        log = "\n".join(self.probe.log)
+        self.assertIn("lead 5000 -> -5800 ms after 11.01 s", log)
+        self.assertIn("lead -5800 -> 4000 ms after 0.01 s", log)
+
+    def test_a_pause_is_not_a_hole_nor_a_cut(self):
+        self.stream([])
+        for kind in ("play", "packet", "pause"):
+            self.probe.event({"ev": kind, "conn": 1, "lead": 5000.0})
+        self.now += 60
+        for kind in ("play", "packet", "teardown", "end"):
+            self.probe.event({"ev": kind, "conn": 1, "lead": 900.0})
+        session = self.probe.state()["sessions"][-1]
+        self.assertEqual((session["gaps"], session["cut"], session["starts"]), ([], False, [5000, 900]))
 
     def test_unsettled_clock_and_other_connections_are_ignored(self):
         self.stream([500.0, 9e9, -9e9])
