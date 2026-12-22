@@ -20,7 +20,7 @@ iPhones then send their audio earlier.
    ```
 
 2. **Docker** tab → **Add Container** → template **airplay-router** → **Apply**.
-3. Web page: `http://<unraid-ip>:8090`.
+3. Web page: `http://<unraid-ip>:8091`.
 
 It needs `host` networking, and UDP ports 319 and 320 (AirPlay 2 clocks) must be free.
 

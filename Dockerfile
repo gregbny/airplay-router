@@ -21,7 +21,7 @@ RUN apk add --no-cache avahi dbus ffmpeg-libavcodec ffmpeg-libavformat ffmpeg-li
 COPY --from=build /nqptp/nqptp /shairport-sync/shairport-sync /usr/local/bin/
 COPY probe /app
 ARG VERSION=dev
-ENV VERSION=$VERSION PORT=8090 AIRPLAY_PORT=7000 NAME="Maison (test)" DATA_DIR=/data PYTHONUNBUFFERED=1
+ENV VERSION=$VERSION PORT=8091 AIRPLAY_PORT=7000 NAME="Maison (test)" DATA_DIR=/data PYTHONUNBUFFERED=1
 VOLUME /data
-EXPOSE 8090
+EXPOSE 8091
 ENTRYPOINT ["tini", "--", "python3", "/app/app.py"]

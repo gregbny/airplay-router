@@ -25,7 +25,7 @@ with wave.open(sys.argv[1], "wb") as f:
 PY
 
 docker network create airplay-test >/dev/null
-docker run -d --name probe --network airplay-test --cap-add SYS_NICE -p 8090:8090 "$image" >/dev/null
+docker run -d --name probe --network airplay-test --cap-add SYS_NICE -p 8091:8091 "$image" >/dev/null
 docker run -d --name owntone --network airplay-test -p 3689:3689 -v "$work/media:/srv/media" -v "$work/cache:/var/cache/owntone" owntone/owntone:latest >/dev/null
 
 python3 - <<'PY'
@@ -51,7 +51,7 @@ def wait(what, check, seconds=60):
         time.sleep(0.5)
     raise SystemExit(f"timeout: {what}")
 
-PROBE, OWNTONE = "http://localhost:8090", "http://localhost:3689"
+PROBE, OWNTONE = "http://localhost:8091", "http://localhost:3689"
 wait("web page", lambda: ask(PROBE + "/api/state"))
 ask(PROBE + "/api/settings", "POST", {"announced": 500, "label": "OwnTone"})
 

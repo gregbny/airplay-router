@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 VERSION = os.environ.get("VERSION", "dev")
-PORT = int(os.environ.get("PORT") or 8090)
+PORT = int(os.environ.get("PORT") or 8091)
 AIRPLAY_PORT = int(os.environ.get("AIRPLAY_PORT") or 7000)
 NAME = os.environ.get("NAME") or "Maison (test)"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
