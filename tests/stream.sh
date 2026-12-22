@@ -139,9 +139,20 @@ def compare(what, seconds):
         assert len(errors) >= 3, f"{name} is silent"
         assert max(map(abs, errors)) < 5, f"{name} is out of sync"
 
+# A HomePod or a WiiM measures the sender's clock, nqptp doesn't: do it for one of the two speakers
+MEASURE = r"""
+import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for i in range(80):
+    s.sendto(bytes([0x11, 2, 0, 44]) + bytes(26) + i.to_bytes(2, "big") + bytes(12), ("sender", 319))
+    time.sleep(0.25)
+"""
+subprocess.run(["docker", "exec", "-d", "room", "python3", "-c", MEASURE], check=True)
 ask(OWNTONE + "/api/queue/clear", "PUT")
 ask(f"{OWNTONE}/api/queue/items/add?uris={bursts[0]['uri']}&playback=start", "POST")
 compare("start", 14)
+print("\n".join(l for l in sender_log().splitlines() if "Clock of" in l), flush=True)
+assert "Clock of 'Room' ready" in sender_log() and "Clock of 'Refusing' unknown" in sender_log()
 volume = speakers()["Room"]["volume"]
 assert abs(volume - 40) <= 2, volume
 ask(OWNTONE + "/api/player/pause", "PUT")
