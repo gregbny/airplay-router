@@ -110,6 +110,7 @@ def speakers():
     return {s["name"]: s for s in ask(SENDER + "/api/state")["speakers"] or []}
 
 ask(OWNTONE + "/api/player/stop", "PUT")
+time.sleep(3)  # the relay plays what it already has, before the silence
 wait("relay speakers", lambda: {"Room", "Direct", "Refusing"} <= set(speakers()))
 assert "Maison (test)" not in speakers()
 for name in ("Room", "Refusing"):
