@@ -9,7 +9,7 @@ sys.path.insert(0, "/app")
 import relay
 
 parser, quiet, onsets, blocks = relay.BlockParser(), 0, [], 0
-offset = relay.raw_to_monotonic()
+offset, began = relay.raw_to_monotonic(), time.monotonic()
 fd = os.open("/run/probe/audio", os.O_RDWR)
 deadline = time.monotonic() + float(sys.argv[1])
 os.set_blocking(fd, False)
@@ -30,4 +30,5 @@ while time.monotonic() < deadline:
                 if quiet > relay.RATE:  # after at least a second of silence
                     onsets.append((play_time + offset) / 1e6 + i * 1000 / relay.RATE)
                 quiet = 0
-print(json.dumps({"onsets": onsets, "blocks": blocks}))
+ppm = (relay.raw_to_monotonic() - offset) / (time.monotonic() - began) / 1000
+print(json.dumps({"onsets": onsets, "blocks": blocks, "ppm": round(ppm, 2)}))

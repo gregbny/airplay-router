@@ -28,7 +28,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - run: tests/stream.sh airplay-router:test
-        timeout-minutes: 9
+        timeout-minutes: 18
+        env:
+          SOAK: ${{ github.ref == 'refs/heads/relay' && 420 || 0 }}
       - uses: docker/login-action@v3
         if: github.ref == 'refs/heads/main'
         with:

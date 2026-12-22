@@ -41,7 +41,7 @@ docker cp tests/onsets.py room:/onsets.py; docker cp tests/onsets.py direct:/ons
 docker run -d --name owntone --network airplay-test -p 3689:3689 -v "$work/media:/srv/media" -v "$work/cache:/var/cache/owntone" owntone/owntone:latest >/dev/null
 
 python3 - <<'PY'
-import json, subprocess, time, urllib.request
+import json, os, subprocess, time, urllib.request
 
 def ask(url, method="GET", body=None):
     request = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
@@ -121,7 +121,7 @@ def compare(what, seconds):
                              stdout=subprocess.PIPE, text=True) for name in ("direct", "room")]
     direct, room = [json.loads(run.communicate()[0]) for run in runs]
     errors = [round(r - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in room["onsets"]] if direct["onsets"] else []
-    print(f"{what}: blocks direct={direct['blocks']} room={room['blocks']}, relay error in ms: {errors}", flush=True)
+    print(f"{what}: blocks direct={direct['blocks']} room={room['blocks']}, clocks apart by {direct['ppm']} ppm, relay error in ms: {errors}", flush=True)
     assert len(errors) >= 3, "the relay is silent"
     assert max(map(abs, errors)) < 5, "the relay is out of sync"
 
@@ -136,6 +136,9 @@ ask(OWNTONE + "/api/player/play", "PUT")
 compare("after a pause", 25)
 ask(OWNTONE + "/api/player/seek?position_ms=60000", "PUT")
 compare("after a jump", 25)
+if int(os.environ.get("SOAK") or 0):  # does the error settle or grow?
+    ask(OWNTONE + "/api/player/repeat?state=single", "PUT")
+    compare("soak", int(os.environ["SOAK"]))
 ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 with urllib.request.urlopen(SENDER + "/report.txt", timeout=5) as response:
