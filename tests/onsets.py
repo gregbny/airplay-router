@@ -9,6 +9,8 @@ sys.path.insert(0, "/app")
 import relay
 
 parser, quiet, onsets, blocks = relay.BlockParser(), 0, [], 0
+if "start" in sys.argv:  # nothing played before: a sound in the very first block counts too
+    quiet = relay.RATE + 1
 offset, began = relay.raw_to_monotonic(), time.monotonic()
 fd = os.open("/run/probe/audio", os.O_RDWR)
 deadline = time.monotonic() + float(sys.argv[1])

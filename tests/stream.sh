@@ -125,10 +125,11 @@ def sender_log():
 
 def compare(what, seconds):
     names = ("direct", "room", "refusing")
-    runs = [subprocess.Popen(["docker", "exec", name, "python3", "/onsets.py", str(seconds)],
+    runs = [subprocess.Popen(["docker", "exec", name, "python3", "/onsets.py", str(seconds), what],
                              stdout=subprocess.PIPE, text=True) for name in names]
     direct, *relayed = [json.loads(run.communicate()[0]) for run in runs]
     assert direct["onsets"], "the source is silent"
+    print("  direct bursts in s:", [round((o - direct["onsets"][0]) / 1000, 3) for o in direct["onsets"]])
     print(f"{what}: blocks direct={direct['blocks']}, clocks apart by {direct['ppm']} ppm", flush=True)
     results = [[round(r - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in one["onsets"]] for one in relayed]
     for name, one, errors in zip(names[1:], relayed, results):
