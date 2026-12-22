@@ -25,7 +25,14 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
 1. Get the templates:
 
    ```bash
-   wget -P /boot/config/plugins/dockerMan/templates-user https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router.xml https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router-sender.xml
+   wget -P /boot/config/plugins/dockerMan/templates https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router.xml https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router-sender.xml
+   ```
+
+   Not in `templates-user`, where Unraid keeps your own settings: an update would use the first file
+   with the container's name, these ones, and lose your IP address. If you have them there, remove them:
+
+   ```bash
+   cd /boot/config/plugins/dockerMan/templates-user && for n in airplay-router airplay-router-sender; do [ -f my-$n.xml ] && rm -f $n.xml; done
    ```
 
 2. **Docker** tab → **Add Container** → template **airplay-router-sender**. Network type
