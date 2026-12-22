@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -33,6 +34,7 @@ GOOD_MS = 500
 TIGHT_MS = 300
 START_SECONDS = 2  # a start that has not built up its lead by then never will
 GAP_SECONDS = 1  # longer than this without a packet while playing is a hole in the stream
+EARLY_MS = 7000  # after a pause, a lead of just under 6 seconds is normal
 JUMP_MS = 500  # a lead that changes by more than this from one packet to the next is odd
 
 # Avahi claims the reverse name of its address for itself alone, so two of them (the host's and
@@ -71,6 +73,70 @@ def default_route_interface(routes):
     return best[1] if best else None
 
 
+class Wire:
+    """The TCP headers of the control connections, to tell a lost request from an unanswered one.
+
+    Headers only: the content is neither read nor kept.
+    """
+
+    def __init__(self, port):
+        self.port = port
+        self.lines = deque(maxlen=1500)
+        self.flows = {}  # (address, port) of the sender -> [its first seq, ours, its next, ours]
+
+    def frame(self, data, now):
+        """Takes an Ethernet frame; keeps a line if it is of a control connection."""
+        if len(data) < 34 or data[12:14] != b"\x08\x00" or data[23] != 6:
+            return  # not TCP over IPv4
+        ip = (data[14] & 15) * 4
+        if len(data) < 14 + ip + 20:
+            return
+        length = struct.unpack("!H", data[16:18])[0]
+        tcp = data[14 + ip :]
+        source, target, seq, ack, offset, flags, window = struct.unpack("!HHLLBBH", tcp[:16])
+        if self.port not in (source, target):
+            return
+        ours = source == self.port  # sent by us
+        address = data[30:34] if ours else data[26:30]
+        key = address, target if ours else source
+        size = length - ip - (offset >> 4) * 4
+        if key not in self.flows and len(self.flows) >= 200:
+            self.flows.pop(next(iter(self.flows)))
+        flow = self.flows.setdefault(key, [None, None, 0, 0])
+        if flags & 2:  # SYN: a new connection
+            flow[ours], flow[2 + ours] = seq, 0
+        for side, value in ((ours, seq), (not ours, ack)):  # numbers from the start of the flow
+            if flow[side] is None:
+                flow[side] = value
+        start = (seq - flow[ours]) % 2**32
+        again = size > 0 and start < flow[2 + ours]
+        if size > 0 and start < 2**31:
+            flow[2 + ours] = max(flow[2 + ours], start + size)
+        names = "".join(name for bit, name in ((2, "S"), (1, "F"), (4, "R")) if flags & bit)
+        clock = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d}"
+        self.lines.append(
+            f"{clock} {socket.inet_ntoa(address)}:{key[1]} {'<-' if ours else '->'}"
+            f" {names or '-'} seq={start} len={size} ack={(ack - flow[not ours]) % 2**32}"
+            f" win={window}{' AGAIN' if again else ''}"
+        )
+
+    def listen(self, add_log):
+        try:
+            tap = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+        except (AttributeError, OSError) as error:
+            return add_log("probe", f"the control connections can't be watched: {error!r}")
+
+        def loop():
+            while True:
+                try:
+                    self.frame(tap.recv(128), time.time())
+                except (OSError, struct.error) as error:
+                    add_log("probe", f"frame ignored: {error!r}")
+                    time.sleep(0.1)
+
+        threading.Thread(target=loop, daemon=True).start()
+
+
 class Session:
     """One stream from one sender, from its SETUP to the next one."""
 
@@ -99,10 +165,11 @@ class Session:
         self.play_time = None  # start of play, on the probe's clock; None when paused
         self.packet_time = None  # last packet since then
         self.played = False
+        self.silent = stream_type == 103  # a buffered stream that never got the order to play
 
     def play(self, now):
         self.waiting_start = True
-        self.played = True
+        self.played, self.silent = True, False
         self.play_time, self.packet_time = now, None
 
     def pause(self):
@@ -156,6 +223,8 @@ class Session:
         return percentile(self.histogram, 0.01)
 
     def verdict(self):
+        if self.silent and not self.packets:
+            return "noplay"
         if self.played and not self.packets and (self.early or self.play_time is None):
             return "stuck"
         usable = self.usable()
@@ -203,6 +272,7 @@ class Probe:
         self.current = None
         self.senders = {}  # connection number -> what the sender says about itself
         self.log = deque(maxlen=1000)
+        self.wire = Wire(AIRPLAY_PORT)
         self.load()
         self.write_latency()
 
@@ -235,7 +305,8 @@ class Probe:
         print(f"{source}: {line}", flush=True)
 
     def all_sessions(self):
-        current = [self.current.as_dict()] if self.current and (self.current.packets or self.current.played) else []
+        c = self.current
+        current = [c.as_dict()] if c and (c.packets or c.played or c.silent) else []
         return (self.past + current)[-MAX_SESSIONS:]
 
     def event(self, event):
@@ -272,7 +343,8 @@ class Probe:
                 elif kind == "play":
                     self.current.play(self.clock())
                 elif kind == "early":
-                    self.current.early.append(round(event["lead"]))
+                    if event["lead"] > EARLY_MS:
+                        self.current.early.append(round(event["lead"]))
                 elif kind in ("pause", "teardown"):
                     self.current.pause()
                     self.save()
@@ -327,7 +399,8 @@ class Probe:
                 )
                 lines.append(f"   sender={json.dumps(s['sender'], ensure_ascii=False)}")
                 lines.append(f"   stream={json.dumps(s['stream'], ensure_ascii=False)}")
-            return "\n".join([*lines, "", "--- log ---", *self.log, ""])
+            return "\n".join([*lines, "", "--- log ---", *self.log,
+                              "", "--- control connections (-> from the sender) ---", *list(self.wire.lines), ""])
 
 
 def listen(probe, run_dir):
@@ -473,6 +546,7 @@ def main():
     probe.add_log("probe", f"airplay-router {VERSION}, interface {interface or 'any'}")
     write_configs(interface)
     listen(probe, RUN_DIR)
+    probe.wire.listen(probe.add_log)
     services = Services(probe)
     server = ThreadingHTTPServer(("", PORT), make_handler(probe))
 

@@ -40,7 +40,9 @@ its first packet, and the time until the lead reaches 500 ms. 500 ms or more is 
 
 The report also shows what went wrong: audio dated too far ahead to be played (`early`), holes of
 more than a second in the stream (`gaps`) and connections lost while playing (`cut`). Its log has
-the sender's play, pause, flush and anchor messages, and the changes of clock.
+the sender's requests and our answers (paths and sizes only), the anchors and the changes of clock.
+The last part lists the TCP headers of the control connections, without their content: it tells a
+request that never arrived from one that was not answered.
 
 ## How it works
 

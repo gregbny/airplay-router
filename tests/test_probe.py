@@ -81,6 +81,45 @@ class ProbeTest(unittest.TestCase):
         self.assertIn("lead 5000 -> -5800 ms after 11.01 s", log)
         self.assertIn("lead -5800 -> 4000 ms after 0.01 s", log)
 
+    def test_stream_without_the_order_to_play(self):
+        session = self.stream([], kind=103)
+        self.assertEqual(session["verdict"], "noplay")
+        self.probe.event({"ev": "play", "conn": 1})
+        self.assertEqual(self.probe.state()["sessions"][-1]["verdict"], "wait")
+
+    def test_lead_after_a_pause_is_not_early(self):
+        self.stream([], kind=103)
+        self.probe.event({"ev": "early", "conn": 1, "lead": 5706.2})
+        self.assertEqual(self.probe.state()["sessions"][-1]["early"], [])
+
+    def test_wire(self):
+        import struct
+        wire = app.Wire(7000)
+
+        def frame(ours, flags, seq, ack, size, port=7000):
+            ends = (port, 50000) if ours else (50000, port)
+            tcp = struct.pack("!HHLLBBHHH", *ends, seq, ack, 5 << 4, flags, 99, 0, 0) + b"secret"[:size]
+            hosts = [bytes([10, 0, 0, 2]), bytes([10, 0, 0, 1])]
+            ip = struct.pack("!BBHHHBBH", 0x45, 0, 40 + size, 0, 0, 64, 6, 0) + b"".join(hosts if ours else hosts[::-1])
+            wire.frame(bytes(12) + b"\x08\x00" + ip + tcp, 0.5)
+
+        first = 2**32 - 3  # the numbers wrap around
+        frame(False, 2, first, 0, 0)
+        frame(True, 18, 700, first + 1 - 2**32 + 2**32, 0)
+        frame(False, 24, first + 1, 701, 2)
+        frame(False, 24, first + 1, 701, 2)
+        frame(True, 16, 701, 0, 0)
+        frame(False, 16, 5, 5, 0, port=8091)
+        for junk in (b"", bytes(60), bytes(12) + b"\x08\x00" + bytes(9) + b"\x06" + bytes(12)):
+            wire.frame(junk, 0)
+        lines = list(wire.lines)
+        self.assertEqual(len(lines), 5)
+        self.assertIn("10.0.0.1:50000 -> S seq=0 len=0", lines[0])
+        self.assertIn("-> - seq=1 len=2 ack=1 win=99", lines[2])
+        self.assertTrue(lines[3].endswith("AGAIN") and not lines[2].endswith("AGAIN"))
+        self.assertIn("<- - seq=1 len=0 ack=3", lines[4])
+        self.assertNotIn("secret", "".join(lines))
+
     def test_a_pause_is_not_a_hole_nor_a_cut(self):
         self.stream([])
         for kind in ("play", "packet", "pause"):

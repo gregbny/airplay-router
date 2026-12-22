@@ -292,7 +292,7 @@ index 56bb974..24a75ae 100644
                last_seqno = seqno;
              } else {
 diff --git a/rtsp.c b/rtsp.c
-index b38a916..a2102a0 100644
+index b38a916..28442dd 100644
 --- a/rtsp.c
 +++ b/rtsp.c
 @@ -53,6 +53,7 @@
@@ -388,19 +388,19 @@ index b38a916..a2102a0 100644
  
    debug_conn(4, conn, "TEARDOWN (AP2) %s Content-Length %d", req->path, req->contentlength);
    debug_log_rtsp_message_conn(conn, 4, "TEARDOWN (AP2)", req);
-@@ -2685,6 +2722,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+@@ -2684,6 +2721,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+               debug_conn(3, conn, "No groupContainsGroupLeader in SETUP");
              }
    
-   #ifdef CONFIG_MRP_RELAY
 +            {
 +              static const char *const probe_keys[] = {
 +                  "model", "osName", "osVersion", "osBuildVersion", "sourceVersion",
 +                  "timingProtocol", "isMultiSelectAirPlay", "groupContainsGroupLeader", NULL};
 +              probe_plist_event("sender", conn->connection_number, messagePlist, probe_keys);
 +            }
+   #ifdef CONFIG_MRP_RELAY
              // See if the sender says it supports relays. If it doesn't say so, or says it doesn't,
              // the Relay flag (bit 11) will not be set when this connection gets the play lock.
-             conn->sender_supports_relay = 0;
 @@ -3168,6 +3211,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
            }
      
@@ -423,3 +423,27 @@ index b38a916..a2102a0 100644
  
  #ifdef CONFIG_AIRPLAY_2
      // Nothing on the event channel times out, so a thread sending on it (perhaps another
+@@ -4504,6 +4555,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
+ 
+     reply = rtsp_read_request(conn, &req);
+     if (reply == rtsp_read_request_response_ok) {
++      uint64_t probe_start = get_absolute_time_in_ns();
++      int probe_quiet = (strstr(req->path, "/feedback") != NULL); // one every 2 seconds
++      if (probe_quiet == 0)
++        probe_event("{\"ev\":\"request\",\"conn\":%d,\"method\":\"%.20s\",\"path\":\"%.80s\",\"size\":%u}",
++                    conn->connection_number, req->method, req->path, (unsigned int)req->contentlength);
+       pthread_cleanup_push(msg_cleanup_function, (void *)&req);
+       resp = msg_init();
+       pthread_cleanup_push(msg_cleanup_function, (void *)&resp);
+@@ -4610,6 +4666,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
+       }
+       // if (conn->stop == 0) {
+       int err = msg_write_response(conn, resp);
++      uint64_t probe_taken = (get_absolute_time_in_ns() - probe_start) / 1000000;
++      if ((probe_quiet == 0) || (err != 0) || (probe_taken > 500))
++        probe_event("{\"ev\":\"answer\",\"conn\":%d,\"code\":%d,\"ms\":%u,\"written\":%s}",
++                    conn->connection_number, resp->respcode, (unsigned int)probe_taken,
++                    err == 0 ? "true" : "false");
+       if (err) {
+         debug_conn(1, conn,
+                    "Unable to write an RTSP message response. Terminating the connection.");

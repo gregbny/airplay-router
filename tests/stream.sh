@@ -82,4 +82,10 @@ print(json.dumps(session, indent=1))
 assert session["announced"] == 500 and session["label"] == "OwnTone"
 assert 0 < session["median"] < 5000, session["median"]
 assert "shk" not in json.dumps(session["stream"])
+with urllib.request.urlopen(PROBE + "/report.txt", timeout=5) as response:
+    report = response.read().decode()
+wire = report.split("--- control connections")[1].splitlines()
+print("\n".join([l for l in report.splitlines() if '"request"' in l or '"answer"' in l][:12] + wire[:12]))
+assert any(" -> " in l for l in wire) and any(" <- " in l for l in wire)
+assert '"ev": "request"' in report and '"ev": "answer"' in report and '"ev": "sender"' in report
 PY
