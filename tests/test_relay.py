@@ -64,8 +64,32 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(relay.RECORD.unpack(data[:16]), (b"ARTR", len(FRAMES), due - 1_000_000_000))
             self.assertEqual((data[16:], receiver.late, receiver.written), (FRAMES, 1, 1))
             self.assertEqual(controls[0], {"volume": 40})
-            self.assertIsNotNone(receiver.stop_at)
+            self.assertLess(receiver.idle_at, time.monotonic() + receiver.STOP_SECONDS + 1)
             receiver.close()
+
+    def test_pauses_and_jumps_are_filled_with_silence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pipe, second = f"{folder}/router.timed", 1_000_000_000
+            os.mkfifo(pipe)
+            read = []
+            reader = threading.Thread(target=lambda: read.append(Path(pipe).read_bytes()))
+            reader.start()
+            time.sleep(0.2)
+            receiver = relay.Receiver(pipe, 1000, print, lambda *_: None)
+            loud, start = b"\1\0\1\0" * 882, time.monotonic_ns() + 5 * second  # 20 ms
+            receiver.audio(start, loud)
+            receiver.audio(start + second // 20, loud)  # 30 ms are missing
+            receiver.audio(start + second * 55 // 1000, loud)  # 15 ms too many
+            receiver.close()
+            reader.join(2)
+            data, frames, following = read[0], 0, b""
+            while data:
+                _, length, play_time = relay.RECORD.unpack(data[: relay.RECORD.size])
+                self.assertAlmostEqual(play_time + second - start, frames * second / relay.RATE, delta=50_000)
+                following += data[relay.RECORD.size : relay.RECORD.size + length]
+                data, frames = data[relay.RECORD.size + length :], len(following) // relay.FRAME
+            self.assertAlmostEqual(following.count(b"\1"), 2 * (882 * 2 + 220), delta=4)
+            self.assertAlmostEqual(frames, relay.RATE * 0.075, delta=3)
 
     def test_a_stuck_player_is_restarted_without_queueing_audio(self):
         with tempfile.TemporaryDirectory() as folder:

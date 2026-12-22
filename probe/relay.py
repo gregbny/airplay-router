@@ -219,7 +219,11 @@ class Forwarder:
 class Receiver:
     """Sender side: from the TCP connection to OwnTone's pipe."""
 
-    MIN_LEAD_NS = 400_000_000  # audio due sooner can't reach the speakers in time
+    MIN_LEAD_MS = 400  # audio due sooner can't reach the speakers in time
+    FILL_NS = 600_000_000  # without audio, silence is sent this long before its play time
+    TOLERANCE_NS = 10_000_000  # smaller differences are the clocks' drift
+    START_SECONDS = 60  # without any audio
+    PAUSE_SECONDS = 600
     STUCK_SECONDS = 2  # rest after OwnTone stopped reading, while it is restarted
     STOP_SECONDS = 8  # an app that jumps in a film closes its stream and opens a new one
 
@@ -232,7 +236,8 @@ class Receiver:
         self.log = log
         self.fd = None
         self.lock = threading.Lock()
-        self.stop_at = None
+        self.idle_at = 0
+        self.head = None  # play time of what comes after the last record written, None if closed
         self.written = self.late = 0
         self.lead_ms = None
 
@@ -254,7 +259,7 @@ class Receiver:
             except (OSError, ValueError) as error:
                 self.log("relay", f"connection dropped: {error}")
             self.log("relay", "receiver disconnected")
-            self.stop_at = time.monotonic()
+            self.idle_at = 0
 
     def serve(self, stream):
         while len(header := stream.read(RECORD.size)) == RECORD.size:
@@ -268,74 +273,88 @@ class Receiver:
                 self.audio(play_time, body)
             else:
                 values = json.loads(body)
-                if values.get("flush"):
-                    self.flush()
                 if values.get("stop"):
-                    self.stop_at = time.monotonic() + self.STOP_SECONDS
+                    self.idle_at = min(self.idle_at, time.monotonic() + self.STOP_SECONDS)
                 self.on_control(values)
 
     def audio(self, play_time, body):
-        self.stop_at = None
-        lead = play_time - time.monotonic_ns()
-        self.lead_ms = lead // 1_000_000
-        if lead < self.MIN_LEAD_NS:
+        """Speakers dislike a stream that stops, or that is emptied: Apple's crackle, and some answer
+        500 and are lost. So a pause or a jump is never announced to them: it is filled with silence."""
+        self.lead_ms = (play_time - time.monotonic_ns()) // 1_000_000
+        if self.lead_ms < self.MIN_LEAD_MS:
             self.late += 1
             return
-        self.write(RECORD.pack(AUDIO, len(body), play_time - self.buffer_ns) + body)
-
-    def write(self, record):
         with self.lock:
-            if time.monotonic() < self.blocked_until:
-                return
-            if self.fd is None:
-                try:
-                    self.fd = os.open(self.pipe, os.O_WRONLY | os.O_NONBLOCK)
-                except OSError:
-                    return  # OwnTone isn't ready
-            done, deadline = 0, time.monotonic() + 1
-            while done < len(record):
-                try:
-                    done += os.write(self.fd, record[done:])
-                except BlockingIOError:
-                    if time.monotonic() > deadline:
-                        self.log("relay", "OwnTone doesn't read its pipe: restarting playback")
-                        self.close()  # never leave half a record in front of the next one
-                        self.blocked_until = time.monotonic() + self.STUCK_SECONDS
-                        # not in this thread: the audio must not queue up, it would all be late
-                        threading.Thread(target=self.on_stuck, daemon=True).start()
-                        return
-                    select.select([], [self.fd], [], 0.1)
-                except OSError:
-                    self.close()
-                    return
-            self.written += 1
+            self.idle_at = time.monotonic() + self.PAUSE_SECONDS
+            if self.head:
+                gap = play_time - self.head
+                if gap > self.TOLERANCE_NS:
+                    self.silence(play_time)
+                elif gap < -self.TOLERANCE_NS:  # after a jump, over what was already sent
+                    body = body[-gap * RATE // 1_000_000_000 * FRAME :]
+                    play_time = self.head
+            if body:
+                self.write(play_time, body)
 
-    def flush(self):
-        """Pause or jump: drops what the speakers have not played yet."""
-        item = b"<item><type>73736e63</type><code>70666c73</code><length>0</length></item>\n"
-        try:
-            fd = os.open(self.pipe + ".metadata", os.O_WRONLY | os.O_NONBLOCK)
-        except OSError:
-            return  # not playing
-        try:
-            os.write(fd, item)
-        except OSError:
-            pass
-        finally:
-            os.close(fd)
+    def silence(self, until):
+        """Needs the lock."""
+        while self.head and (frames := min(RATE // 10, (until - self.head) * RATE // 1_000_000_000)) > 0:
+            self.write(self.head, bytes(frames * FRAME))
+
+    def begin(self):
+        """Silence before the first audio, so that the speakers have the time to connect."""
+        with self.lock:
+            if not self.head:
+                self.idle_at = time.monotonic() + self.START_SECONDS
+                self.write(time.monotonic_ns() + self.buffer_ns + 200_000_000, bytes(RATE // 10 * FRAME))
+
+    def write(self, play_time, audio):
+        """Needs the lock."""
+        if time.monotonic() < self.blocked_until:
+            return
+        if self.fd is None:
+            try:
+                self.fd = os.open(self.pipe, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return  # OwnTone isn't ready
+        record = RECORD.pack(AUDIO, len(audio), play_time - self.buffer_ns) + audio
+        done, deadline = 0, time.monotonic() + 1
+        while done < len(record):
+            try:
+                done += os.write(self.fd, record[done:])
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    self.log("relay", "OwnTone doesn't read its pipe: restarting playback")
+                    self.close()  # never leave half a record in front of the next one
+                    self.blocked_until = time.monotonic() + self.STUCK_SECONDS
+                    # not in this thread: the audio must not queue up, it would all be late
+                    threading.Thread(target=self.on_stuck, daemon=True).start()
+                    return
+                select.select([], [self.fd], [], 0.1)
+            except OSError:
+                self.close()
+                return
+        self.written += 1
+        self.head = play_time + len(audio) // FRAME * 1_000_000_000 // RATE
 
     def watch(self):
         while True:
-            time.sleep(0.5)
-            if self.stop_at is not None and time.monotonic() > self.stop_at:
-                self.stop_at = None
-                with self.lock:
-                    if self.fd is not None:
-                        self.log("relay", "end of the stream, the speakers are released")
+            time.sleep(0.05)
+            with self.lock:
+                if not self.head:
+                    continue
+                if time.monotonic() > self.idle_at:
+                    self.log("relay", "end of the stream, the speakers are released")
                     self.close()
+                    continue
+                now = time.monotonic_ns()
+                if self.head < now + self.FILL_NS:
+                    if self.head < now + self.MIN_LEAD_MS * 1_000_000:  # we were held up
+                        self.head = now + self.FILL_NS
+                    self.silence(now + self.FILL_NS + 100_000_000)
 
     def close(self):
         """Needs the lock. OwnTone stops playing at the end of the file."""
         if self.fd is not None:
             os.close(self.fd)
-        self.fd = None
+        self.fd = self.head = None

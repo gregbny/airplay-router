@@ -77,6 +77,8 @@ class Sender:
         if "volume" in values:
             self.volume = int(values["volume"])
             self.apply_volume(everyone=self.new_session)
+            if self.new_session:
+                self.receiver.begin()  # only now: the speakers get their volume when they connect
             self.new_session = False
 
     def apply_volume(self, everyone=False):

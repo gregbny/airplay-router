@@ -26,9 +26,9 @@ import math, struct, sys, wave
 with wave.open(sys.argv[1] + "/tone.wav", "wb") as f:
     f.setparams((2, 2, 44100, 0, "NONE", ""))
     f.writeframes(b"".join(struct.pack("<hh", *[int(3000 * math.sin(i * 0.06))] * 2) for i in range(44100 * 60)))
-with wave.open(sys.argv[1] + "/bursts.wav", "wb") as f:  # 0.2 s every 5 s
+with wave.open(sys.argv[1] + "/bursts.wav", "wb") as f:  # 0.2 s every 3 s
     f.setparams((2, 2, 44100, 0, "NONE", ""))
-    f.writeframes(b"".join(struct.pack("<hh", *[int(12000 * math.cos(i * 0.06)) if 110250 <= i % 220500 < 119070 else 0] * 2)
+    f.writeframes(b"".join(struct.pack("<hh", *[int(12000 * math.cos(i * 0.06)) if 66150 <= i % 132300 < 74970 else 0] * 2)
                            for i in range(44100 * 180)))
 PY
 
@@ -139,21 +139,22 @@ def compare(what, seconds):
 
 ask(OWNTONE + "/api/queue/clear", "PUT")
 ask(f"{OWNTONE}/api/queue/items/add?uris={bursts[0]['uri']}&playback=start", "POST")
-compare("start", 30)
+compare("start", 14)
 volume = speakers()["Room"]["volume"]
 assert abs(volume - 40) <= 2, volume
 ask(OWNTONE + "/api/player/pause", "PUT")
 time.sleep(4)
 ask(OWNTONE + "/api/player/play", "PUT")
-compare("after a pause", 25)
+compare("after a pause", 14)
 ask(OWNTONE + "/api/player/seek?position_ms=60000", "PUT")
-compare("after a jump", 25)
-assert "was negative" in sender_log(), "the refusal was not tested"
+compare("after a jump", 14)
+assert "was negative" not in sender_log() and "restarting" not in sender_log(), "a pause must not reach the speakers"
 subprocess.run(["docker", "exec", "sender", "python3", "-c",  # the safety net: a player that stays paused
                 "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:3689/api/player/pause', method='PUT'))"], check=True)
 wait("playback restarted", lambda: "restarting playback" in sender_log())
+assert "was negative" in sender_log(), "the refusal was not tested"
 time.sleep(5)
-compare("after a stuck player", 25)
+compare("after a stuck player", 14)
 if int(os.environ.get("SOAK") or 0):  # does the error settle or grow?
     ask(OWNTONE + "/api/player/repeat?state=single", "PUT")
     compare("soak", int(os.environ["SOAK"]))
