@@ -150,6 +150,9 @@ class ProbeTest(unittest.TestCase):
             def session(self):
                 pass
 
+            def cut(self):
+                self.calls.append("cut")
+
         self.probe.forwarder = Forwarder()
         self.stream([2000.0])
         for kind, connection, state in (("command", 1, 2), ("command", 1, 1), ("command", 1, -1), ("command", 2, 2)):
@@ -157,6 +160,10 @@ class ProbeTest(unittest.TestCase):
         self.stream([2000.0], kind=103)  # it has its own order to pause
         self.probe.event({"ev": "command", "conn": 1, "type": "", "state": 2})
         self.assertEqual(Forwarder.calls, [True, False])
+        for event in ({"ev": "pause"}, {"ev": "play"}, {"ev": "flush", "now": False}, {"ev": "flush", "now": True}):
+            self.probe.event({**event, "conn": 1})
+            self.probe.event({**event, "conn": 2})
+        self.assertEqual(Forwarder.calls[2:], [True, False, "cut"])
 
     def test_sender_details_and_latency(self):
         self.probe.event({"ev": "sender", "conn": 1, "values": {"model": "Mac"}})

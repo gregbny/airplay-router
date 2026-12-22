@@ -11,10 +11,10 @@ chmod -R 777 "$work"
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
-    echo "--- probe ---"; docker logs probe 2>&1 | tail -n 80
-    echo "--- sender ---"; docker logs sender 2>&1 | tail -n 120
-    echo "--- room ---"; docker logs room 2>&1 | tail -n 30
-    echo "--- owntone ---"; docker logs owntone 2>&1 | tail -n 60
+    echo "--- probe ---"; docker logs -t probe 2>&1 | tail -n 80
+    echo "--- sender ---"; docker logs -t sender 2>&1 | tail -n 120
+    echo "--- room ---"; docker logs -t room 2>&1 | tail -n 30
+    echo "--- owntone ---"; docker logs -t owntone 2>&1 | tail -n 60
   fi
   docker rm -f probe sender room direct refusing owntone >/dev/null 2>&1 || true
   docker network rm airplay-test >/dev/null 2>&1 || true
@@ -37,8 +37,9 @@ docker run -d --name probe --network airplay-test --cap-add SYS_NICE -p 8091:809
 docker run -d --name sender --network airplay-test --cap-add SYS_NICE -p 8092:8091 -e ROLE=sender "$image" >/dev/null
 docker run -d --name room --network airplay-test --cap-add SYS_NICE -e NAME=Room "$image" >/dev/null
 docker run -d --name direct --network airplay-test --cap-add SYS_NICE -e NAME=Direct "$image" >/dev/null
-# like the HomePod that answered 500 to a pause: the relay must reconnect it, and go on with the others
-docker run -d --name refusing --network airplay-test --cap-add SYS_NICE -e NAME=Refusing -e PROBE_REFUSE_FLUSH=1 "$image" >/dev/null
+# like the HomePod that answered 500 to a pause: the relay must reconnect it, and go on with the others.
+# It doesn't take buffered audio either: the relay must go back to realtime by itself
+docker run -d --name refusing --network airplay-test --cap-add SYS_NICE -e NAME=Refusing -e PROBE_REFUSE_FLUSH=1 -e PROBE_REFUSE_ANCHOR=1 "$image" >/dev/null
 docker cp tests/onsets.py room:/onsets.py; docker cp tests/onsets.py direct:/onsets.py; docker cp tests/onsets.py refusing:/onsets.py
 # the source: the image's own OwnTone, which tells its playback state as an iPhone does, unlike the 29.4 release
 docker run -d --name owntone --network airplay-test --cap-add SYS_NICE -p 3689:3689 -v "$work/media:/run/relay" -e ROLE=sender -e NAME=Source \
@@ -117,6 +118,7 @@ wait("relay speakers", lambda: {"Room", "Direct", "Refusing"} <= set(speakers())
 assert "Maison (test)" not in speakers()
 for name in ("Room", "Refusing"):
     ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "selected": True})
+    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "buffered": True})
     wait(name + " selected", lambda: speakers()[name]["selected"])
 ask(f"{OWNTONE}/api/outputs/{wait('Direct', lambda: output('Direct'))['id']}", "PUT", {"selected": True})
 ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"volume": 40})
@@ -125,6 +127,44 @@ bursts = wait("bursts", lambda: ask(OWNTONE + "/api/search?type=tracks&query=bur
 def sender_log():
     done = subprocess.run(["docker", "logs", "sender"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return done.stdout
+
+# A HomePod or a WiiM measures the sender's clock, nqptp doesn't: do it for one of the two speakers
+MEASURE = r"""
+import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for i in range(80):
+    s.sendto(bytes([0x11, 2, 0, 44]) + bytes(26) + i.to_bytes(2, "big") + bytes(12), ("sender", 319))
+    time.sleep(0.25)
+"""
+subprocess.run(["docker", "exec", "-d", "room", "python3", "-c", MEASURE], check=True)
+ask(OWNTONE + "/api/player/play", "PUT")
+wait("back to realtime", lambda: speakers()["Refusing"]["refused"])
+assert not speakers()["Room"]["refused"] and "'Room' plays buffered audio" in sender_log()
+
+print("\n".join(l for l in sender_log().splitlines() if "Clock of" in l), flush=True)
+assert "Clock of 'Room' ready" in sender_log() and "Clock of 'Refusing' unknown" in sender_log()
+
+# The pause: how long the sound goes on
+time.sleep(5)
+runs = {name: subprocess.Popen(["docker", "exec", name, "python3", "/onsets.py", "6"], stdout=subprocess.PIPE, text=True)
+        for name in ("room", "refusing")}
+time.sleep(2)
+paused = time.monotonic() * 1000
+print("  pause at", time.strftime("%H:%M:%S", time.gmtime()), time.time() % 1, flush=True)
+ask(OWNTONE + "/api/player/pause", "PUT")
+heard = {name: json.loads(run.communicate()[0]) for name, run in runs.items()}
+for name, one in heard.items():
+    print(f"  {name}: blocks read {one['leads']} ms ahead, emptied at {[round(f - paused) for f in one['flushes']]} ms")
+after = {name: one["last"] - paused for name, one in heard.items()}
+print("sound after the pause, in ms:", {name: round(ms) for name, ms in after.items()}, flush=True)
+print("\n".join(l for l in subprocess.run("docker logs -t probe 2>&1; docker logs -t sender 2>&1; docker logs -t room 2>&1", shell=True,
+      stdout=subprocess.PIPE, text=True).stdout.splitlines() if any(w in l for w in ('"FLUSH', "SETRATE", '"state": 2', '"pause"', '"play"', "sound cut", '"flush"'))), flush=True)
+assert -500 < after["room"] < 200 and after["refusing"] < 1300, "the pause is late"
+reserve = int(sender_log().split("'Room' plays buffered audio, reserve ")[-1].split()[0])
+assert reserve > 750, f"only {reserve} ms in advance after the pause"
+ask(OWNTONE + "/api/player/stop", "PUT")
+wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
+time.sleep(3)  # at the end of a stream OwnTone empties the speakers, then keeps them 10 s more
 
 def compare(what, seconds):
     names = ("direct", "room", "refusing")
@@ -143,20 +183,11 @@ def compare(what, seconds):
         assert len(errors) >= 3, f"{name} is silent"
         assert max(map(abs, errors)) < 5, f"{name} is out of sync"
 
-# A HomePod or a WiiM measures the sender's clock, nqptp doesn't: do it for one of the two speakers
-MEASURE = r"""
-import socket, time
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-for i in range(80):
-    s.sendto(bytes([0x11, 2, 0, 44]) + bytes(26) + i.to_bytes(2, "big") + bytes(12), ("sender", 319))
-    time.sleep(0.25)
-"""
-subprocess.run(["docker", "exec", "-d", "room", "python3", "-c", MEASURE], check=True)
 ask(OWNTONE + "/api/queue/clear", "PUT")
 ask(f"{OWNTONE}/api/queue/items/add?uris={bursts[0]['uri']}&playback=start", "POST")
 compare("start", 14)
-print("\n".join(l for l in sender_log().splitlines() if "Clock of" in l), flush=True)
-assert "Clock of 'Room' ready" in sender_log() and "Clock of 'Refusing' unknown" in sender_log()
+REFUSED = "Response to FLUSH from 'Refusing' was negative"
+refused = sender_log().count(REFUSED)
 volume = speakers()["Room"]["volume"]
 assert abs(volume - 40) <= 2, volume
 ask(OWNTONE + "/api/player/pause", "PUT")
@@ -169,11 +200,11 @@ print("\n".join(states), flush=True)
 assert any('"state": 2' in l for l in states) and any('"state": 1' in l for l in states), "the pause was not told"
 ask(OWNTONE + "/api/player/seek?position_ms=60000", "PUT")
 compare("after a jump", 14)
-assert "was negative" not in sender_log() and "restarting" not in sender_log(), "a pause must not reach the speakers"
+assert sender_log().count(REFUSED) == refused and "restarting" not in sender_log(), "a pause must not reach the speakers"
 subprocess.run(["docker", "exec", "sender", "python3", "-c",  # the safety net: a player that stays paused
                 "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:3689/api/player/pause', method='PUT'))"], check=True)
 wait("playback restarted", lambda: "restarting playback" in sender_log())
-assert "was negative" in sender_log(), "the refusal was not tested"
+assert sender_log().count(REFUSED) > refused, "the refusal was not tested"
 time.sleep(5)
 compare("after a stuck player", 14)
 if int(os.environ.get("SOAK") or 0):  # does the error settle or grow?

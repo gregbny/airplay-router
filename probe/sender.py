@@ -18,6 +18,8 @@ import relay
 
 OWNTONE = "http://127.0.0.1:3689"
 PIPE_DIR = Path("/run/relay")
+# A file named after the id of each speaker that gets buffered audio. OwnTone removes it if the speaker refuses.
+BUFFERED_DIR = Path("/run/buffered")
 # How long before its play time OwnTone takes a chunk in: more than Wi-Fi speakers need (about
 # 250 ms), less than what the receiver sends ahead (app.RELAY_LEAD).
 BUFFER_MS = 1000
@@ -28,17 +30,23 @@ class Sender:
         self.lock = threading.RLock()
         self.file = data_dir / "sender.json"
         self.fixed = set()  # speakers whose volume something else drives, e.g. wiim-volsync
+        self.buffered = set()  # speakers that can be silenced at once, see patches/
         self.log = deque(maxlen=600)
         self.volume = None
         self.new_session = True
         self.receiver = relay.Receiver(str(PIPE_DIR / "router.timed"), BUFFER_MS, self.control, self.add_log,
                                        self.restart)
         try:
-            self.fixed = {str(i) for i in json.loads(self.file.read_text())["fixed"]}
+            saved = json.loads(self.file.read_text())
+            self.fixed = {str(i) for i in saved["fixed"]}
+            self.buffered = {str(i) for i in saved.get("buffered", []) if str(i).isdigit()}
         except FileNotFoundError:
             pass
         except (ValueError, KeyError, TypeError) as error:
             self.add_log("sender", f"{self.file} can't be read: {error!r}")
+        BUFFERED_DIR.mkdir(parents=True, exist_ok=True)
+        for speaker in self.buffered:
+            (BUFFERED_DIR / speaker).touch()
 
     def add_log(self, source, line):
         self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
@@ -66,7 +74,9 @@ class Sender:
             return None  # OwnTone is starting
         return [
             {"id": o["id"], "name": o["name"], "type": o["type"], "selected": o["selected"],
-             "volume": o["volume"], "offset_ms": o["offset_ms"], "follow": o["id"] not in self.fixed}
+             "volume": o["volume"], "offset_ms": o["offset_ms"], "follow": o["id"] not in self.fixed,
+             "buffered": o["id"] in self.buffered,
+             "refused": o["id"] in self.buffered and not (BUFFERED_DIR / o["id"]).exists()}
             for o in outputs
             if o["type"].startswith("AirPlay") and o["name"] != app.NAME
         ]
@@ -76,6 +86,14 @@ class Sender:
             if not self.receiver.head:
                 self.apply_volume(everyone=True)  # the last one known: the new one comes with the stream
             self.receiver.begin()
+        if values.get("cut") and (until := self.receiver.cut()):
+            try:
+                began = time.monotonic_ns()
+                self.ask(f"/api/player/cut?until_ns={until}", "PUT")
+                self.add_log("sender", f"sound cut, {(until - began) // 1_000_000 + BUFFER_MS} ms were left"
+                                       f" (order given in {(time.monotonic_ns() - began) // 1_000_000} ms)")
+            except (OSError, ValueError) as error:
+                self.add_log("sender", f"OwnTone can't cut the sound: {error}")
         if values.get("session"):
             self.new_session = True
         if "volume" in values:
@@ -100,18 +118,33 @@ class Sender:
 
     def change(self, values):
         speaker = values["id"]
-        if speaker not in [s["id"] for s in self.speakers() or []]:
+        known = {s["id"]: s for s in self.speakers() or []}
+        if speaker not in known:
             raise ValueError("unknown speaker")
         if "follow" in values:
-            with self.lock:
-                (self.fixed.discard if values["follow"] is True else self.fixed.add)(speaker)
-                self.file.write_text(json.dumps({"fixed": sorted(self.fixed)}))
+            (self.fixed.discard if values["follow"] is True else self.fixed.add)(speaker)
+            self.save()
+        if type(values.get("buffered")) is bool:
+            if values["buffered"]:
+                self.buffered.add(speaker)
+                (BUFFERED_DIR / speaker).touch()
+            else:
+                self.buffered.discard(speaker)
+                (BUFFERED_DIR / speaker).unlink(missing_ok=True)
+            self.save()
+            if known[speaker]["selected"]:  # it takes effect when the speaker connects
+                self.put(speaker, {"selected": False})
+                values["selected"] = True
         if type(values.get("offset_ms")) is int and -400 <= values["offset_ms"] <= 1000:
             self.put(speaker, {"offset_ms": values["offset_ms"]})
         if type(values.get("selected")) is bool:
             if values["selected"] and self.volume is not None:
                 self.put(speaker, {"volume": self.volume})
             self.put(speaker, {"selected": values["selected"]})
+
+    def save(self):
+        with self.lock:
+            self.file.write_text(json.dumps({"fixed": sorted(self.fixed), "buffered": sorted(self.buffered)}))
 
     def state(self):
         r = self.receiver

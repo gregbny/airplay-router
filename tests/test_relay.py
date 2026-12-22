@@ -91,6 +91,39 @@ class RelayTest(unittest.TestCase):
             self.assertAlmostEqual(following.count(b"\1"), 2 * (882 * 2 + 220), delta=4)
             self.assertAlmostEqual(frames, relay.RATE * 0.075, delta=3)
 
+    def test_the_pace_is_constant_and_follows_the_source(self):
+        receiver, written, second = relay.Receiver("/nowhere", 1000, print, lambda *_: None), [], 1_000_000_000
+
+        def write(play_time, audio):
+            written.append((play_time, len(audio) // relay.FRAME))
+            receiver.head = play_time + written[-1][1] * second // relay.RATE
+
+        receiver.write = write
+        chunk, start = bytes(4410 * relay.FRAME), time.monotonic_ns() + 3600 * second
+        for ppm in (200, -200):  # far more than real clocks
+            for i in range(600):
+                due = start + i * second // 10 * (1_000_000 + ppm) // 1_000_000
+                receiver.audio(due, chunk)
+            self.assertLess(abs(written[-1][0] - due), 1_000_000)
+            start = due + second // 10
+        for (play_time, frames), (following, _) in zip(written, written[1:]):
+            self.assertAlmostEqual(following - play_time, frames * second / relay.RATE, delta=2)
+        self.assertEqual({frames for _, frames in written}, {4409, 4410, 4411})
+
+    def test_one_frame_more_or_less_where_the_sound_is_calm(self):
+        audio = struct.pack("<12h", 0, 0, 900, 900, 910, 910, 911, 911, 2000, 2000, 5000, 5000)
+        self.assertEqual(struct.unpack("<14h", relay.stretch(audio, True))[4:10], (910, 910, 911, 911, 911, 911))
+        self.assertEqual(struct.unpack("<10h", relay.stretch(audio, False)), (0, 0, 900, 900, 910, 910, 2000, 2000, 5000, 5000))
+
+    def test_a_cut_is_until_the_end_of_what_was_written(self):
+        receiver = relay.Receiver("/nowhere", 1000, print, lambda *_: None)
+        self.assertIsNone(receiver.cut())
+        receiver.write = lambda play_time, audio: setattr(receiver, "head", play_time + 100_000_000)
+        due = time.monotonic_ns() + 1_300_000_000
+        receiver.audio(due, FRAMES)
+        self.assertEqual(receiver.cut(), due + 100_000_000 - 1_000_000_000)
+        self.assertIsNone(receiver.cut())  # nothing more to silence
+
     def test_a_stuck_player_is_restarted_without_queueing_audio(self):
         with tempfile.TemporaryDirectory() as folder:
             pipe, stuck = f"{folder}/router.timed", threading.Event()
@@ -111,6 +144,7 @@ class RelayTest(unittest.TestCase):
     def test_a_pause_drops_what_was_sent_before_it(self):
         forwarder, sent = relay.Forwarder("nowhere", print), []
         forwarder.send = lambda record: sent.append(relay.RECORD.unpack(record[: relay.RECORD.size])[2])
+        forwarder.cut = lambda: None
         chunk = bytes(relay.CHUNK_FRAMES * relay.FRAME)
         reader, writer = os.pipe()
         self.addCleanup(os.close, writer)
@@ -142,6 +176,7 @@ class SenderTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)
+        sender.BUFFERED_DIR = self.path / "buffered"
         self.sender, self.puts = sender.Sender(self.path), []
         outputs = [{"id": i, "name": n, "type": t, "selected": True, "volume": 50, "offset_ms": 0}
                    for i, n, t in (("1", "Cuisine", "AirPlay 2"), ("2", "Salon", "AirPlay 2"),
@@ -162,7 +197,7 @@ class SenderTest(unittest.TestCase):
         for values in ({"session": True}, {"volume": 20}, {"volume": 30}):
             self.sender.control(values)
         self.assertEqual(self.puts, [("1", {"volume": 20}), ("2", {"volume": 20}), ("1", {"volume": 30})])
-        self.assertEqual(json.loads((self.path / "sender.json").read_text()), {"fixed": ["2"]})
+        self.assertEqual(json.loads((self.path / "sender.json").read_text()), {"fixed": ["2"], "buffered": []})
 
     def test_speakers_get_ready_as_soon_as_a_sender_connects(self):
         begun = []
@@ -173,6 +208,26 @@ class SenderTest(unittest.TestCase):
         self.sender.control({"volume": 20})
         self.sender.control({"connected": True})
         self.assertEqual(begun, [2, 4])  # after the volume of both speakers
+
+    def test_a_buffered_speaker_reconnects_and_may_refuse(self):
+        self.sender.change({"id": "2", "buffered": True})
+        self.assertEqual(self.puts, [("2", {"selected": False}), ("2", {"selected": True})])
+        self.assertEqual([(s["buffered"], s["refused"]) for s in self.sender.speakers()], [(False, False), (True, False)])
+        (sender.BUFFERED_DIR / "2").unlink()  # OwnTone does it
+        self.assertTrue(self.sender.speakers()[1]["refused"])
+        self.assertEqual(sender.Sender(self.path).buffered, {"2"})  # tried again after a restart
+        self.assertTrue((sender.BUFFERED_DIR / "2").exists())
+        self.sender.change({"id": "2", "buffered": False})
+        self.assertFalse((sender.BUFFERED_DIR / "2").exists())
+
+    def test_the_sound_is_cut_only_if_there_is_some(self):
+        asked = []
+        self.sender.ask = lambda path, *_: asked.append(path)
+        self.sender.receiver.cut = lambda: 5
+        self.sender.control({"cut": True})
+        self.sender.receiver.cut = lambda: None
+        self.sender.control({"cut": True})
+        self.assertEqual(asked, ["/api/player/cut?until_ns=5"])
 
     def test_unknown_speaker(self):
         with self.assertRaises(ValueError):

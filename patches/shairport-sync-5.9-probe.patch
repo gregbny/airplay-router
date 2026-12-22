@@ -42,6 +42,22 @@ index 9d79a5a6..cf334dd0 100644
              }
              usleep(((1000000 * conn->frames_per_packet) / conn->input_rate) *
                     2); // wait for approximately the length of two packets
+diff --git a/pair_ap/pair_homekit.c b/pair_ap/pair_homekit.c
+index eaa7c8f5..d034bb40 100644
+--- a/pair_ap/pair_homekit.c
++++ b/pair_ap/pair_homekit.c
+@@ -571,7 +571,10 @@ srp_create_salted_verification_key(enum hash_alg alg,
+   if (!s || !v || !ng)
+     goto error;
+ 
+-  bnum_random(s, 128); // MODIFIED from csrp's BN_rand(s, 32, -1, 0)
++  // airplay-router: a salt that starts with a zero byte would be sent on 15 bytes, clients refuse it
++  do
++    bnum_random(s, 128); // MODIFIED from csrp's BN_rand(s, 32, -1, 0)
++  while (bnum_num_bytes(s) < 16);
+ #ifdef DEBUG_PAIR
+   bnum_dump("Random value of s:\n", s);
+ #endif
 diff --git a/player.h b/player.h
 index dc1fedd1..7f8fca0d 100644
 --- a/player.h
@@ -292,7 +308,7 @@ index 56bb9745..24a75aec 100644
                last_seqno = seqno;
              } else {
 diff --git a/rtsp.c b/rtsp.c
-index b38a9164..4501b799 100644
+index b38a9164..26cac5c2 100644
 --- a/rtsp.c
 +++ b/rtsp.c
 @@ -53,6 +53,7 @@
@@ -345,7 +361,18 @@ index b38a9164..4501b799 100644
      pthread_mutex_lock(&conn->flush_mutex);
  
      if (flushFromValid == 0) {
-@@ -1615,6 +1635,20 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+@@ -1570,6 +1590,10 @@ void handle_unimplemented_ap1(__attribute((unused)) rtsp_conn_info *conn, rtsp_m
+ 
+ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
+   debug_conn(4, conn, "SETRATEANCHORI %s :: Content-Length %d", req->path, req->contentlength);
++  if (getenv("PROBE_REFUSE_ANCHOR") != NULL) { // for the tests
++    resp->respcode = 400;
++    return;
++  }
+   debug_log_rtsp_message_conn(conn, 4, "SETRATEANCHORI", req);
+   plist_t messagePlist = plist_from_rtsp_content(req);
+ 
+@@ -1615,6 +1639,20 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
  
        // Store the raw anchor; apply the latency offset when it is used.
        set_ptp_anchor_info(conn, conn->networkTimeTimelineID, anchorRTPTime, anchorTimeNanoseconds);
@@ -366,7 +393,7 @@ index b38a9164..4501b799 100644
      }
  
      item = plist_dict_get_item(messagePlist, "rate");
-@@ -1635,11 +1669,13 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+@@ -1635,11 +1673,13 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
          send_ssnc_metadata('pres', NULL, 0, 1); // resume -- contains cancellation points
  #endif
          conn->ap2_play_enabled = 1;
@@ -380,7 +407,7 @@ index b38a9164..4501b799 100644
  #ifdef CONFIG_METADATA
          /* The TCP reader can remain asleep throughout a pause and resume. */
          reset_input_bitrate(conn);
-@@ -2199,10 +2235,51 @@ void handle_feedback(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
+@@ -2199,10 +2239,51 @@ void handle_feedback(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
    }
  }
  
@@ -432,7 +459,7 @@ index b38a9164..4501b799 100644
  #ifdef CONFIG_MRP_RELAY
      // A remote-control-only connection carries a controller's MediaRemote messages. Any other
      // connection is the source's, and its POST /command messages that have a stream number are
-@@ -2400,6 +2477,7 @@ void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
+@@ -2400,6 +2481,7 @@ void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
  
  void handle_teardown_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
                         rtsp_message *resp) {
@@ -440,7 +467,7 @@ index b38a9164..4501b799 100644
  
    debug_conn(4, conn, "TEARDOWN (AP2) %s Content-Length %d", req->path, req->contentlength);
    debug_log_rtsp_message_conn(conn, 4, "TEARDOWN (AP2)", req);
-@@ -2458,6 +2536,10 @@ void handle_flush(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
+@@ -2458,6 +2540,10 @@ void handle_flush(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
      }
    }
    debug_conn(2, conn, "RTSP Flush Requested: %u.", rtptime);
@@ -451,7 +478,7 @@ index b38a9164..4501b799 100644
    if ((conn != NULL) && (conn == principal_conn)) {
      player_flush(rtptime, conn); // will not crash even it there is no player thread.
      resp->respcode = 200;
-@@ -2684,6 +2766,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+@@ -2684,6 +2770,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                debug_conn(3, conn, "No groupContainsGroupLeader in SETUP");
              }
    
@@ -464,7 +491,7 @@ index b38a9164..4501b799 100644
    #ifdef CONFIG_MRP_RELAY
              // See if the sender says it supports relays. If it doesn't say so, or says it doesn't,
              // the Relay flag (bit 11) will not be set when this connection gets the play lock.
-@@ -3168,6 +3256,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+@@ -3168,6 +3260,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
            }
      
            plist_dict_set_item(stream0dict, "controlPort", plist_new_uint(conn->local_ap2_control_port));
@@ -478,7 +505,7 @@ index b38a9164..4501b799 100644
      
            plist_array_append_item(streams_array, stream0dict);
            plist_dict_set_item(setupResponsePlist, "streams", streams_array);
-@@ -3448,6 +3543,8 @@ void handle_set_parameter_parameter(rtsp_conn_info *conn, rtsp_message *req,
+@@ -3448,6 +3547,8 @@ void handle_set_parameter_parameter(rtsp_conn_info *conn, rtsp_message *req,
      if (!strncmp(cp, "volume: ", strlen("volume: "))) {
        float volume = atof(cp + strlen("volume: "));
        debug_conn(3, conn, "request to set AirPlay Volume to: %f.", volume);
@@ -487,7 +514,7 @@ index b38a9164..4501b799 100644
        // if we are playing, go ahead and change the volume
        // #ifdef CONFIG_DBUS_INTERFACE
        //       if (dbus_service_is_running()) {
-@@ -4287,6 +4384,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
+@@ -4287,6 +4388,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
      int oldState;
      pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState);
      debug_conn(3, conn, "rtsp_conversation_thread_func_cleanup_function called.");
@@ -495,7 +522,7 @@ index b38a9164..4501b799 100644
  
  #ifdef CONFIG_AIRPLAY_2
      // Nothing on the event channel times out, so a thread sending on it (perhaps another
-@@ -4504,6 +4602,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
+@@ -4504,6 +4606,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
  
      reply = rtsp_read_request(conn, &req);
      if (reply == rtsp_read_request_response_ok) {
@@ -507,7 +534,7 @@ index b38a9164..4501b799 100644
        pthread_cleanup_push(msg_cleanup_function, (void *)&req);
        resp = msg_init();
        pthread_cleanup_push(msg_cleanup_function, (void *)&resp);
-@@ -4610,6 +4713,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
+@@ -4610,6 +4717,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
        }
        // if (conn->stop == 0) {
        int err = msg_write_response(conn, resp);

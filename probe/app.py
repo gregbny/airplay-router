@@ -346,8 +346,13 @@ class Probe:
             self.forwarder.session()
         elif self.forwarder and event["ev"] == "volume":
             self.forwarder.set_volume(event["db"])
+        kind, connection = event["ev"], event["conn"]
+        if self.forwarder and self.current and self.current.connection == connection:
+            if kind in ("pause", "play"):  # orders of a buffered stream
+                self.forwarder.paused(kind == "pause")
+            elif kind == "teardown" or kind == "flush" and event["now"]:
+                self.forwarder.cut()
         with self.lock:
-            kind, connection = event["ev"], event["conn"]
             if kind == "command" and event["state"] in (1, 2, 3):
                 self.playback_state(connection, event["state"])
             if kind == "packet":

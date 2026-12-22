@@ -16,6 +16,7 @@ import struct
 import threading
 import time
 import zlib
+from array import array
 
 RATE = 44100
 FRAME = 4  # bytes: 16 bits, 2 channels
@@ -130,6 +131,18 @@ class Chunker:
         return chunk
 
 
+def stretch(audio, longer):
+    """One frame more, or less, where the sound changes the least: it can't be heard."""
+    samples = array("h", audio)
+    step = [abs(samples[i + 2] - samples[i]) + abs(samples[i + 3] - samples[i + 1]) for i in range(0, len(samples) - 2, 2)]
+    at = 2 * step.index(min(step)) + 2 if step else 0
+    if longer:
+        samples[at:at] = samples[at : at + 2]
+    else:
+        del samples[at : at + 2]
+    return samples.tobytes()
+
+
 def audio_record(play_time, audio):
     return RECORD.pack(AUDIO, len(audio), play_time) + audio
 
@@ -180,6 +193,12 @@ class Forwarder:
         """A realtime stream goes on during a pause, with silence. What it sent before the
         pause is up to 2 s ahead: drop it. Later audio plays, so a wrong pause is short."""
         self.quiet_until = time.monotonic_ns() + self.REALTIME_LEAD_NS if paused else 0
+        if paused:
+            self.cut()
+
+    def cut(self):
+        """The sound stops now, or jumps: what the speakers have in advance must not be heard."""
+        self.send(control_record(cut=True))
 
     def set_volume(self, db):
         self.volume = percent(db)
@@ -233,7 +252,9 @@ class Receiver:
 
     MIN_LEAD_MS = 400  # audio due sooner can't reach the speakers in time
     FILL_NS = 600_000_000  # without audio, silence is sent this long before its play time
+    CUT_FILL_NS, CUT_SECONDS = 1_200_000_000, 0.6  # a speaker that was cut starts again better with a full reserve
     TOLERANCE_NS = 10_000_000  # smaller differences are the clocks' drift
+    DRIFT_NS = 100_000  # corrected beyond this, one frame per chunk
     START_SECONDS = 60  # without any audio
     PAUSE_SECONDS = 600
     STUCK_SECONDS = 2  # rest after OwnTone stopped reading, while it is restarted
@@ -250,6 +271,10 @@ class Receiver:
         self.lock = threading.Lock()
         self.idle_at = 0
         self.head = None  # play time of what comes after the last record written, None if closed
+        self.silent = True  # the last record written was silence
+        self.drift = 0  # how late the source is on what we write, averaged (ns)
+        self.sound_until = 0  # play time
+        self.cut_at = -self.CUT_SECONDS
         self.written = self.late = 0
         self.lead_ms = None
 
@@ -291,7 +316,9 @@ class Receiver:
 
     def audio(self, play_time, body):
         """Speakers dislike a stream that stops, or that is emptied: Apple's crackle, and some answer
-        500 and are lost. So a pause or a jump is never announced to them: it is filled with silence."""
+        500 and are lost. So a pause or a jump is filled with silence.
+        What we write has no gap and a constant pace, by our clock: a buffered speaker is told once when
+        to play. The source's clock runs a little faster or slower: we follow it frame by frame."""
         self.lead_ms = (play_time - time.monotonic_ns()) // 1_000_000
         if self.lead_ms < self.MIN_LEAD_MS:
             self.late += 1
@@ -300,18 +327,35 @@ class Receiver:
             self.idle_at = time.monotonic() + self.PAUSE_SECONDS
             if self.head:
                 gap = play_time - self.head
-                if gap > self.TOLERANCE_NS:
+                if self.silent or abs(gap) > self.TOLERANCE_NS:
+                    self.drift = 0
                     self.silence(play_time)
-                elif gap < -self.TOLERANCE_NS:  # after a jump, over what was already sent
-                    body = body[-gap * RATE // 1_000_000_000 * FRAME :]
-                    play_time = self.head
+                    if gap < 0:  # after a jump, over what was already sent
+                        body = body[-gap * RATE // 1_000_000_000 * FRAME :]
+                else:
+                    self.drift += (gap - self.drift) // 20
+                    if abs(self.drift) > self.DRIFT_NS:
+                        body = stretch(body, self.drift > 0)
+                        self.drift -= 1_000_000_000 // RATE * (1 if self.drift > 0 else -1)
+                play_time = self.head or play_time
             if body:
                 self.write(play_time, body)
+                self.silent, self.sound_until = False, self.head or 0
+
+    def cut(self):
+        """Until when what we wrote must not be heard, in OwnTone's time. None if it is silence."""
+        with self.lock:
+            if not self.head or self.sound_until < time.monotonic_ns():
+                return None
+            self.sound_until = 0
+            self.cut_at = time.monotonic()
+            return self.head - self.buffer_ns
 
     def silence(self, until):
         """Needs the lock."""
         while self.head and (frames := min(RATE // 10, (until - self.head) * RATE // 1_000_000_000)) > 0:
             self.write(self.head, bytes(frames * FRAME))
+            self.silent = True
 
     def begin(self):
         """Silence before the first audio, so that the speakers have the time to connect."""
@@ -360,13 +404,15 @@ class Receiver:
                     self.close()
                     continue
                 now = time.monotonic_ns()
-                if self.head < now + self.FILL_NS:
+                fill = self.CUT_FILL_NS if time.monotonic() < self.cut_at + self.CUT_SECONDS else self.FILL_NS
+                if self.head < now + fill:
                     if self.head < now + self.MIN_LEAD_MS * 1_000_000:  # we were held up
                         self.head = now + self.FILL_NS
-                    self.silence(now + self.FILL_NS + 100_000_000)
+                    self.silence(now + fill + 100_000_000)
 
     def close(self):
         """Needs the lock. OwnTone stops playing at the end of the file."""
         if self.fd is not None:
             os.close(self.fd)
         self.fd = self.head = None
+        self.silent = True

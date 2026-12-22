@@ -14,9 +14,10 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
 
 - a start loses the first 2 to 4 seconds of the audio, while the speakers connect and measure the
   sender's clock: a WiiM that starts sooner may be late until the end, which is heard as an echo;
-- a pause is heard about 1.3 s late, 2 s for a realtime stream whose sender doesn't tell its
-  playback state, and keeps the speakers in use for up to 10 minutes: they get
-  silence, because emptying them makes some HomePods drop the connection;
+- a pause is heard about 1.2 s late, 2 s for a realtime stream whose sender doesn't tell its
+  playback state. "Instant pause" on the sender's page makes it immediate, see below;
+- a pause keeps the speakers in use for up to 10 minutes: they get silence. After the end of a stream
+  they are free about 20 seconds later;
 - titles, artwork and the speakers' own play/pause buttons are not relayed;
 - stereo, 44.1 kHz, 16 bits.
 
@@ -51,6 +52,11 @@ Speakers follow the volume of the device that plays. Untick that for a speaker t
 drives, such as a WiiM with [wiim-volsync](https://github.com/gregbny/wiim-volsync): it then gets the
 volume once, when the stream starts.
 
+"Instant pause" is a setting of each speaker, off by default and experimental. The speaker then gets
+AirPlay's buffered audio instead of the realtime kind, and can be told to drop what it has in advance.
+If it refuses, the sender goes back to realtime by itself after about 10 seconds and its page says so.
+Tested with Shairport Sync only so far.
+
 ## Measure
 
 1. Name the test on the page, e.g. `Mac, YouTube, Safari`.
@@ -80,7 +86,9 @@ Encryption keys are never logged.
 For the relay, Shairport Sync gives each block of audio with the time it must be heard
 (`blockaudio`). `probe/relay.py` sends them, 1.3 s early, to the other container, where a patched
 [OwnTone](https://github.com/owntone/owntone-server) 29.4 plays them. The patch lets a pipe carry
-those times, which OwnTone then uses instead of its own clock: the delay of the relay cancels out.
+those times, which OwnTone then uses instead of its own clock: the delay of the relay cancels out. It
+also adds buffered audio (stream type 103), which OwnTone doesn't send. Such a speaker is told only
+once when to play, so `probe/relay.py` adds or removes single frames to follow the source's clock.
 
 Tests: `python3 tests/test_probe.py` and `python3 tests/test_relay.py` (no network). `tests/stream.sh`
 streams from OwnTone to the image on a private Docker network, and compares the play times of a

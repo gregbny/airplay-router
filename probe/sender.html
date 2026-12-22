@@ -30,10 +30,12 @@ a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-si
 <script>
 const T = {
   en: { title:"Relay speakers", intro:"What the virtual speaker receives is played here, in sync.", follow:"Follows the sender's volume",
+    buffered:"Instant pause (buffered audio, experimental)", refused:"refused by this speaker, normal mode in use",
     offset:"Offset (ms)", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
     late:"late chunks", help:"Untick the volume for a speaker that something else drives, such as a WiiM with wiim-volsync.",
     report:"Full report", log:"Log", offline:"The container doesn't answer." },
   fr: { title:"Enceintes du relais", intro:"Ce que reçoit l'enceinte virtuelle est joué ici, en synchro.", follow:"Suit le volume de l'émetteur",
+    buffered:"Pause immédiate (audio buffered, à l'essai)", refused:"refusé par cette enceinte, mode normal utilisé",
     offset:"Décalage (ms)", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
     late:"blocs en retard", help:"Décoche le volume pour une enceinte pilotée par autre chose, comme un WiiM avec wiim-volsync.",
     report:"Rapport complet", log:"Journal", offline:"Le conteneur ne répond pas." },
@@ -54,17 +56,19 @@ function field(type, text, className) {
 }
 function speaker(s) {
   const div = document.createElement("div"); div.className = "speaker";
-  const [name, on] = field("checkbox", s.name, "name"), [follow, f] = field("checkbox", t.follow, "more"), [offset, o] = field("number", t.offset, "more");
+  const [name, on] = field("checkbox", s.name, "name"), [follow, f] = field("checkbox", t.follow, "more"), [offset, o] = field("number", t.offset, "more"),
+    [buffered, b] = field("checkbox", t.buffered + (s.refused ? ` : ${t.refused}` : ""), "more");
   on.checked = s.selected; on.onchange = () => change({ id:s.id, selected:on.checked });
   f.checked = s.follow; f.onchange = () => change({ id:s.id, follow:f.checked });
+  b.checked = s.buffered; b.onchange = () => change({ id:s.id, buffered:b.checked });
   o.value = s.offset_ms; o.min = -400; o.max = 1000; o.step = 5; o.onchange = () => change({ id:s.id, offset_ms:Number(o.value) });
-  div.append(name, follow, offset);
+  div.append(name, follow, buffered, offset);
   return div;
 }
 function show(s) {
   $("version").textContent = `(${s.version})`;
   $("status").textContent = !s.speakers ? t.starting : s.playing ? `${t.playing}${s.late ? ` · ${s.late} ${t.late}` : ""}` : t.idle;
-  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.offset_ms]));
+  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.buffered, x.refused, x.offset_ms]));
   if (key != shown && document.activeElement?.type != "number") {
     shown = key;
     $("speakers").replaceChildren(...(s.speakers?.length ? s.speakers.map(speaker) : [s.speakers ? t.none : ""]));

@@ -1,3 +1,71 @@
+diff --git a/src/evrtsp/evrtsp.h b/src/evrtsp/evrtsp.h
+index 17cb9c60..4ec343d3 100644
+--- a/src/evrtsp/evrtsp.h
++++ b/src/evrtsp/evrtsp.h
+@@ -68,6 +68,8 @@ enum evrtsp_cmd_type {
+   EVRTSP_REQ_GET,
+   EVRTSP_REQ_SETPEERS,
+   EVRTSP_REQ_SETPEERSX,
++  EVRTSP_REQ_SETRATEANCHORTIME,
++  EVRTSP_REQ_FLUSHBUFFERED,
+ };
+ 
+ enum evrtsp_request_kind { EVRTSP_REQUEST, EVRTSP_RESPONSE };
+diff --git a/src/evrtsp/rtsp.c b/src/evrtsp/rtsp.c
+index 5676e069..f9481ac0 100644
+--- a/src/evrtsp/rtsp.c
++++ b/src/evrtsp/rtsp.c
+@@ -265,6 +265,14 @@ evrtsp_method(enum evrtsp_cmd_type type)
+ 	  method = "SETPEERSX";
+ 	  break;
+ 
++	case EVRTSP_REQ_SETRATEANCHORTIME:
++	  method = "SETRATEANCHORTIME";
++	  break;
++
++	case EVRTSP_REQ_FLUSHBUFFERED:
++	  method = "FLUSHBUFFERED";
++	  break;
++
+ 	default:
+ 	  method = NULL;
+ 	  break;
+diff --git a/src/httpd_jsonapi.c b/src/httpd_jsonapi.c
+index e9f8fa67..b15d4fcf 100644
+--- a/src/httpd_jsonapi.c
++++ b/src/httpd_jsonapi.c
+@@ -2759,6 +2759,23 @@ jsonapi_reply_queue(struct httpd_request *hreq)
+   return HTTP_OK;
+ }
+ 
++// airplay-router: see player_cut()
++static int
++jsonapi_reply_player_cut(struct httpd_request *hreq)
++{
++  const char *param;
++  int64_t until_ns;
++
++  param = httpd_query_value_find(hreq->query, "until_ns");
++  if (!param || safe_atoi64(param, &until_ns) < 0)
++    return HTTP_BADREQUEST;
++
++  if (player_cut(until_ns) < 0)
++    return HTTP_INTERNAL;
++
++  return HTTP_NOCONTENT;
++}
++
+ static int
+ jsonapi_reply_player_repeat(struct httpd_request *hreq)
+ {
+@@ -4708,6 +4725,7 @@ static struct httpd_uri_map adm_handlers[] =
+     { HTTPD_METHOD_PUT,    "^/api/player/consume$",                        jsonapi_reply_player_consume },
+     { HTTPD_METHOD_PUT,    "^/api/player/volume$",                         jsonapi_reply_player_volume },
+     { HTTPD_METHOD_PUT,    "^/api/player/seek$",                           jsonapi_reply_player_seek },
++    { HTTPD_METHOD_PUT,    "^/api/player/cut$",                            jsonapi_reply_player_cut },
+ 
+     { HTTPD_METHOD_GET,    "^/api/queue$",                                 jsonapi_reply_queue },
+     { HTTPD_METHOD_PUT,    "^/api/queue/clear$",                           jsonapi_reply_queue_clear },
 diff --git a/src/input.c b/src/input.c
 index cf0fee0e..63d1cd48 100644
 --- a/src/input.c
@@ -424,11 +492,103 @@ index 5d39d000..65997bb6 100644
  
      // Copy because we don't want to modify list elements
      memcpy(&naddr, &peer->naddr, peer->naddr_len);
+diff --git a/src/outputs.c b/src/outputs.c
+index 3fdf0255..96b12b6d 100644
+--- a/src/outputs.c
++++ b/src/outputs.c
+@@ -1318,6 +1318,18 @@ outputs_metadata_purge(void)
+     }
+ }
+ 
++void
++outputs_cut(void)
++{
++  int i;
++
++  for (i = 0; outputs[i]; i++)
++    {
++      if (!outputs[i]->disabled && outputs[i]->cut)
++	outputs[i]->cut();
++    }
++}
++
+ int
+ outputs_priority(struct output_device *device)
+ {
+diff --git a/src/outputs.h b/src/outputs.h
+index 8797f9c5..9c19f166 100644
+--- a/src/outputs.h
++++ b/src/outputs.h
+@@ -266,6 +266,10 @@ struct output_definition
+   // Write stream data to the output devices
+   void (*write)(struct output_buffer *buffer);
+ 
++  // airplay-router: silence at once the devices that can drop what they were
++  // sent. The stream goes on.
++  void (*cut)(void);
++
+   // Called from worker thread for async preparation of metadata (e.g. getting
+   // artwork, which might involce downloading image data). The prepared data is
+   // saved to metadata->priv, which metadata_send() can use.
+@@ -395,6 +399,9 @@ outputs_metadata_send(uint32_t item_id, bool startup, output_metadata_finalize_c
+ void
+ outputs_metadata_purge(void);
+ 
++void
++outputs_cut(void);
++
+ int
+ outputs_priority(struct output_device *device);
+ 
 diff --git a/src/outputs/airplay.c b/src/outputs/airplay.c
-index 4c4b6b57..0afc127c 100644
+index 4c4b6b57..53b67e53 100644
 --- a/src/outputs/airplay.c
 +++ b/src/outputs/airplay.c
-@@ -314,6 +314,10 @@ struct airplay_session
+@@ -37,6 +37,8 @@
+ 
+ #include <event2/event.h>
+ #include <event2/buffer.h>
++#include <event2/bufferevent.h>
++#include <netinet/tcp.h>
+ #include <gcrypt.h>
+ 
+ #include "plist_wrap.h"
+@@ -87,6 +89,16 @@
+ // 0x60 Real Time Audio, 0x67 Buffered
+ #define AIRPLAY_RTP_PAYLOADTYPE                 0x60
+ 
++// airplay-router: buffered audio, see buffered_play_ns()
++#define AIRPLAY_RTP_PAYLOADTYPE_BUFFERED        0x67
++// A file named after the device id asks for it. It is removed if the speaker refuses.
++#define BUFFERED_DIR                            "/run/buffered"
++#define BUFFERED_RETRY_MS                       500
++#define BUFFERED_STOP_MS                        300
++#define BUFFERED_REFUSED_MS                     10000
++#define BUFFERED_LINE_TOLERANCE_NS              5000000
++#define BUFFERED_UNSENT_MAX                     2000000
++
+ // Quoting shairport-sync's rtp.c:
+ // The value of 11025 (0.25 seconds) is a guess based on the "Audio-Latency"
+ // parameter returned by an AE. Sigh, it would be nice to have a published
+@@ -174,6 +186,9 @@ enum airplay_seq_type
+   AIRPLAY_SEQ_FEEDBACK,
+   AIRPLAY_SEQ_MRP_NOWPLAYING,
+   AIRPLAY_SEQ_MRP_PLAYBACKSTATE,
++  AIRPLAY_SEQ_ANCHOR,
++  AIRPLAY_SEQ_CUT,
++  AIRPLAY_SEQ_FLUSH_BUFFERED,
+   AIRPLAY_SEQ_CONTINUE, // Must be last element
+ };
+ 
+@@ -210,6 +225,7 @@ struct airplay_extra
+   bool supports_setpeersx;
+   bool supports_mrp;
+   bool use_ptp;
++  bool supports_buffered;
+ };
+ 
+ struct airplay_master_session
+@@ -314,6 +330,24 @@ struct airplay_session
  
    uint32_t ptpd_slave_id;
  
@@ -436,10 +596,189 @@ index 4c4b6b57..0afc127c 100644
 +  bool clock_ready;
 +  uint64_t clock_wait_since; // ms, 0 if not waiting yet
 +
++  // airplay-router: buffered audio
++  bool buffered;
++  struct bufferevent *data_bev; // Uses server_fd
++  uint64_t nonce_counter;
++  bool is_marked;        // The first packet was sent
++  bool is_anchoring;     // The speaker is being asked
++  bool is_held;          // No accepted anchor for the packets from anchor_pos on
++  struct evbuffer *held; // Those packets
++  uint32_t anchor_pos;   // This rtptime is heard at anchor_ns
++  int64_t anchor_ns;
++  uint64_t anchor_since; // ms, first refusal of a row, 0 if none
++  uint64_t anchor_retry; // ms
++  uint64_t anchor_due;   // ms, end of a cut, 0 if none
++
    // MediaRemote now playing info, owned by the session so it outlives the
    // output_metadata it was made from. mrp_next waits while mrp is being sent.
    struct airplay_mrp_nowplaying *mrp;
-@@ -2628,6 +2632,46 @@ packets_resend(struct airplay_session *session, uint16_t seqnum, int len)
+@@ -1301,6 +1335,10 @@ session_free(struct airplay_session *session)
+   if (session->deferredev)
+     event_free(session->deferredev);
+ 
++  if (session->data_bev)
++    bufferevent_free(session->data_bev);
++  if (session->held)
++    evbuffer_free(session->held);
+   if (session->server_fd >= 0)
+     close(session->server_fd);
+ 
+@@ -1647,6 +1685,32 @@ session_find_by_address(union net_sockaddr *peer_addr)
+   return session;
+ }
+ 
++static void
++buffered_path(char *path, size_t len, struct airplay_session *session)
++{
++  snprintf(path, len, BUFFERED_DIR "/%" PRIu64, session->device_id);
++}
++
++static void
++buffered_choose(struct airplay_session *session, struct airplay_extra *extra)
++{
++  char path[64];
++
++  buffered_path(path, sizeof(path), session);
++  if (access(path, F_OK) < 0)
++    return;
++
++  if (!extra->supports_buffered || !extra->use_ptp)
++    {
++      DPRINTF(E_LOG, L_AIRPLAY, "'%s' doesn't support buffered audio: using realtime\n", session->devname);
++      unlink(path);
++      return;
++    }
++
++  CHECK_NULL(L_AIRPLAY, session->held = evbuffer_new());
++  session->buffered = true;
++}
++
+ static struct airplay_session *
+ session_make(struct output_device *device, int callback_id)
+ {
+@@ -1701,6 +1765,8 @@ session_make(struct output_device *device, int callback_id)
+       goto error;
+     }
+ 
++  buffered_choose(session, extra);
++
+   // Attach to list of sessions
+   session->next = airplay_sessions;
+   airplay_sessions = session;
+@@ -2464,7 +2530,7 @@ airplay_keep_alive_timer_cb(int fd, short what, void *arg)
+ /* -------------------- Creation and sending of RTP packets  ---------------- */
+ 
+ static int
+-packet_encrypt(uint8_t **out, size_t *out_len, struct rtp_packet *pkt, struct airplay_session *session)
++packet_encrypt(uint8_t **out, size_t *out_len, struct rtp_packet *pkt, struct airplay_session *session, uint64_t counter)
+ {
+   uint8_t authtag[16];
+   uint8_t nonce[12] = { 0 };
+@@ -2479,7 +2545,8 @@ packet_encrypt(uint8_t **out, size_t *out_len, struct rtp_packet *pkt, struct ai
+ 
+   // Using seqnum as nonce not very secure, but means that when we resend
+   // packets they will be identical to the original
+-  memcpy(nonce + nonce_offset, &pkt->seqnum, sizeof(pkt->seqnum));
++  counter = htole64(counter);
++  memcpy(nonce + nonce_offset, &counter, sizeof(counter));
+ 
+   // The RTP header is not encrypted
+   memcpy(write_ptr, pkt->header, pkt->header_len);
+@@ -2514,7 +2581,7 @@ packet_send(struct airplay_session *session, struct rtp_packet *pkt)
+ 
+   if (session->supports_encryption)
+     {
+-      ret = packet_encrypt(&buf, &buf_len, pkt, session);
++      ret = packet_encrypt(&buf, &buf_len, pkt, session, pkt->seqnum);
+       if (ret < 0)
+ 	return -1;
+ 
+@@ -2555,6 +2622,83 @@ packet_send(struct airplay_session *session, struct rtp_packet *pkt)
+   return 0;
+ }
+ 
++/* airplay-router: buffered streams (type 103). The speaker keeps a reserve of
++ * packets received over TCP, and an anchor says when to play them: "rtptime X
++ * is heard at time T". A rate of 0 silences it at once.
++ * Our stream never stops, a pause is silence. So a cut is: rate 0, drop what was
++ * sent, then an anchor on the same line, for the packets that follow. It comes
++ * a little later: Shairport Sync doesn't notice a stop that is too short, nor one
++ * without packets.
++ * At the start, the packets are held until the speaker accepts the anchor. */
++static int64_t
++buffered_play_ns(struct airplay_session *session, uint32_t pos)
++{
++  struct airplay_master_session *ams = session->master_session;
++  int64_t samples = (int32_t)(pos - ams->cur_stamp.pos);
++
++  samples += session->offset_samples + AIRPLAY_AUDIO_LATENCY_MS * ams->quality.sample_rate / 1000;
++
++  return ams->cur_stamp.ts.tv_sec * INT64_C(1000000000) + ams->cur_stamp.ts.tv_nsec + samples * 1000000000 / ams->quality.sample_rate;
++}
++
++static void
++buffered_hold(struct airplay_session *session)
++{
++  evbuffer_drain(session->held, evbuffer_get_length(session->held));
++  session->is_held = true;
++  session->anchor_pos = session->master_session->rtp_session->pos;
++  session->anchor_ns = buffered_play_ns(session, session->anchor_pos);
++}
++
++static uint64_t
++now_ms(void)
++{
++  struct timespec ts;
++
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++// airplay-router: over TCP, [length][header][encrypted payload][tag][nonce]
++static void
++packet_buffered_send(struct airplay_session *session, struct rtp_packet *pkt)
++{
++  struct evbuffer *out;
++  uint8_t header[12];
++  uint32_t ssrc = htobe32(18 << 24); // Tells the format: bit 18 of audioFormat, ALAC/44100/16/2
++  uint8_t *buf;
++  size_t buf_len;
++  uint16_t len;
++  int ret;
++
++  if (session->is_held && !session->is_anchoring)
++    return; // Refused, a later packet is for the next try
++
++  out = session->is_held ? session->held : bufferevent_get_output(session->data_bev);
++  if (evbuffer_get_length(out) > BUFFERED_UNSENT_MAX)
++    {
++      DPRINTF(E_LOG, L_AIRPLAY, "'%s' no longer reads its audio\n", session->devname);
++      deferred_session_failure(session);
++      return;
++    }
++
++  memcpy(header, pkt->header, sizeof(header));
++  pkt->header[1] = AIRPLAY_RTP_PAYLOADTYPE_BUFFERED | (session->is_marked ? 0 : RTP_MARKER_BIT);
++  memcpy(pkt->header + 8, &ssrc, sizeof(ssrc));
++  ret = packet_encrypt(&buf, &buf_len, pkt, session, session->nonce_counter);
++  memcpy(pkt->header, header, sizeof(header));
++  if (ret < 0)
++    return;
++
++  session->is_marked = true;
++  session->nonce_counter++;
++
++  len = htobe16(buf_len + sizeof(len));
++  evbuffer_add(out, &len, sizeof(len));
++  evbuffer_add(out, buf, buf_len);
++  free(buf);
++}
++
+ static void
+ control_packet_send(struct airplay_session *session, struct rtp_packet *pkt)
+ {
+@@ -2628,6 +2772,44 @@ packets_resend(struct airplay_session *session, uint16_t seqnum, int len)
        session->devname, seqnum, len, rtp_session->seqnum, rtp_session->pktbuf_len);
  }
  
@@ -454,7 +793,6 @@ index 4c4b6b57..0afc127c 100644
 +static void
 +session_clock_check(struct airplay_session *session)
 +{
-+  struct timespec ts;
 +  uint64_t now;
 +  int probing;
 +
@@ -467,8 +805,7 @@ index 4c4b6b57..0afc127c 100644
 +      return;
 +    }
 +
-+  clock_gettime(CLOCK_MONOTONIC, &ts);
-+  now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++  now = now_ms();
 +  if (session->clock_wait_since == 0)
 +    session->clock_wait_since = now;
 +
@@ -486,16 +823,111 @@ index 4c4b6b57..0afc127c 100644
  static int
  packets_send(struct airplay_master_session *ams)
  {
-@@ -2649,7 +2693,7 @@ packets_send(struct airplay_master_session *ams)
+@@ -2648,8 +2830,15 @@ packets_send(struct airplay_master_session *ams)
+       if (session->master_session != ams)
  	continue;
  
++      if (session->buffered)
++	{
++	  if (session->state == AIRPLAY_STATE_STREAMING || (session->state == AIRPLAY_STATE_CONNECTED && session->clock_ready))
++	    packet_buffered_send(session, pkt);
++	  continue;
++	}
++
        // Device just joined
 -      if (session->state == AIRPLAY_STATE_CONNECTED)
 +      if (session->state == AIRPLAY_STATE_CONNECTED && session->clock_ready)
  	{
  	  pkt->header[1] |= RTP_MARKER_BIT; // Set marker bit, value becomes 0xe0
  	  packet_send(session, pkt);
-@@ -2731,7 +2775,7 @@ packets_sync_send(struct airplay_master_session *ams)
+@@ -2705,6 +2894,74 @@ timestamp_set(struct airplay_master_session *ams, struct timespec ts)
+   ams->cur_stamp.pos = ams->rtp_session->pos + ams->input_buffer_samples - ams->output_buffer_samples;
+ }
+ 
++// airplay-router: asks the speaker to play from the next packet on if it isn't, or
++// if the packets are no longer on the line it was given (we were held up)
++static void
++buffered_anchor_check(struct airplay_session *session)
++{
++  uint32_t pos = session->master_session->rtp_session->pos;
++  int64_t samples;
++  int64_t off_ns;
++
++  if (!(session->state & AIRPLAY_STATE_F_CONNECTED) || session->state == AIRPLAY_STATE_TEARDOWN)
++    return;
++
++  if (session->anchor_due > 0 && now_ms() >= session->anchor_due)
++    {
++      session->anchor_due = 0;
++      sequence_start(AIRPLAY_SEQ_ANCHOR, session, NULL, "cut_end");
++      return;
++    }
++
++  if (session->is_anchoring)
++    return;
++
++  if (session->state == AIRPLAY_STATE_CONNECTED ? session->clock_ready : (session->is_held && now_ms() >= session->anchor_retry))
++    {
++      session->is_anchoring = true;
++      buffered_hold(session);
++      sequence_start(AIRPLAY_SEQ_ANCHOR, session, NULL, "anchor");
++      return;
++    }
++
++  if (session->state != AIRPLAY_STATE_STREAMING || session->is_held)
++    return;
++
++  samples = (int32_t)(pos - session->anchor_pos);
++  off_ns = buffered_play_ns(session, pos) - session->anchor_ns - samples * 1000000000 / session->master_session->quality.sample_rate;
++  if (llabs(off_ns) > BUFFERED_LINE_TOLERANCE_NS)
++    {
++      DPRINTF(E_INFO, L_AIRPLAY, "The stream moved by %d ms, new anchor for '%s'\n", (int)(off_ns / 1000000), session->devname);
++      session->is_anchoring = true;
++      sequence_start(AIRPLAY_SEQ_CUT, session, NULL, "moved");
++    }
++  else if (samples > 1 << 30) // Before it wraps
++    {
++      session->anchor_pos = pos;
++      session->anchor_ns += samples * 1000000000 / session->master_session->quality.sample_rate;
++    }
++}
++
++static void
++airplay_cut(void)
++{
++  struct airplay_session *session;
++
++  for (session = airplay_sessions; session; session = session->next)
++    {
++      if (!session->buffered || session->state != AIRPLAY_STATE_STREAMING)
++	continue;
++
++      if (session->is_held)
++	evbuffer_drain(session->held, evbuffer_get_length(session->held));
++      if (session->is_held || session->is_anchoring)
++	continue; // It isn't playing, or there is already a cut on its way
++
++      session->is_anchoring = true;
++      sequence_start(AIRPLAY_SEQ_CUT, session, NULL, "cut");
++    }
++}
++
+ static void
+ packets_sync_send(struct airplay_master_session *ams)
+ {
+@@ -2725,13 +2982,19 @@ packets_sync_send(struct airplay_master_session *ams)
+       if (session->master_session != ams)
+ 	continue;
+ 
++      if (session->buffered)
++	{
++	  buffered_anchor_check(session);
++	  continue;
++	}
++
+       cur_stamp = ams->cur_stamp;
+ 
+       // Apply user configured offset
        cur_stamp.pos -= session->offset_samples;
  
        // A device has joined and should get an init sync packet
@@ -504,7 +936,271 @@ index 4c4b6b57..0afc127c 100644
  	{
  	  sync_pkt = rtp_sync_packet_next(ams->rtp_session, cur_stamp, 0x90);
  	  control_packet_send(session, sync_pkt);
-@@ -4835,6 +4879,9 @@ airplay_write(struct output_buffer *obuf)
+@@ -2948,6 +3211,42 @@ control_svc_cb(int fd, short what, void *arg)
+ 
+ /* -------------------- Handlers for sending RTSP requests ------------------ */
+ 
++static int
++payload_make_rate_zero(struct evrtsp_request *req, struct airplay_session *session, void *arg)
++{
++  plist_t root = plist_new_dict();
++
++  wplist_dict_add_uint(root, "rate", 0);
++  return mrp_body_add(req, root);
++}
++
++static int
++payload_make_flushbuffered(struct evrtsp_request *req, struct airplay_session *session, void *arg)
++{
++  plist_t root = plist_new_dict();
++
++  buffered_hold(session);
++
++  wplist_dict_add_uint(root, "flushUntilSeq", (AIRPLAY_RTP_PAYLOADTYPE_BUFFERED << 16) | session->master_session->rtp_session->seqnum);
++  wplist_dict_add_uint(root, "flushUntilTS", session->anchor_pos);
++  return mrp_body_add(req, root);
++}
++
++static int
++payload_make_anchor(struct evrtsp_request *req, struct airplay_session *session, void *arg)
++{
++  plist_t root = plist_new_dict();
++
++  // Signed, or the values above 2^63 would take 16 bytes
++  wplist_dict_add_int(root, "networkTimeTimelineID", (int64_t)ptpd_clock_id_get());
++  wplist_dict_add_uint(root, "networkTimeSecs", session->anchor_ns / 1000000000);
++  wplist_dict_add_int(root, "networkTimeFrac", (int64_t)((((uint64_t)(session->anchor_ns % 1000000000) << 32) / 1000000000) << 32));
++  wplist_dict_add_uint(root, "networkTimeFlags", 0); // HomePods want it
++  wplist_dict_add_uint(root, "rtpTime", session->anchor_pos);
++  wplist_dict_add_uint(root, "rate", 1);
++  return mrp_body_add(req, root);
++}
++
+ static int
+ payload_make_flush(struct evrtsp_request *req, struct airplay_session *session, void *arg)
+ {
+@@ -3176,12 +3475,15 @@ payload_make_setup_stream(struct evrtsp_request *req, struct airplay_session *se
+   wplist_dict_add_uint(stream, "controlPort", session->control_svc->port);
+   wplist_dict_add_uint(stream, "ct", 2); // Compression type, 1 LPCM, 2 ALAC, 3 AAC, 4 AAC ELD, 32 OPUS
+   wplist_dict_add_bool(stream, "isMedia", true); // ?
+-  wplist_dict_add_uint(stream, "latencyMax", 88200); // TODO how do these latencys work?
+-  wplist_dict_add_uint(stream, "latencyMin", 11025); // AIRPLAY_AUDIO_LATENCY_MS in samples, see comment in rtp_sync_packet_next()
++  if (!session->buffered) // Else added to the anchor's time by some speakers
++    {
++      wplist_dict_add_uint(stream, "latencyMax", 88200); // TODO how do these latencys work?
++      wplist_dict_add_uint(stream, "latencyMin", 11025); // AIRPLAY_AUDIO_LATENCY_MS in samples, see comment in rtp_sync_packet_next()
++    }
+   wplist_dict_add_data(stream, "shk", session->shared_secret, AIRPLAY_AUDIO_KEY_LEN);
+   wplist_dict_add_uint(stream, "spf", AIRPLAY_SAMPLES_PER_PACKET); // frames per packet
+   wplist_dict_add_uint(stream, "sr", AIRPLAY_QUALITY_SAMPLE_RATE_DEFAULT); // sample rate
+-  wplist_dict_add_uint(stream, "type", AIRPLAY_RTP_PAYLOADTYPE); // RTP type, 0x60 = 96 real time, 103 buffered
++  wplist_dict_add_uint(stream, "type", session->buffered ? AIRPLAY_RTP_PAYLOADTYPE_BUFFERED : AIRPLAY_RTP_PAYLOADTYPE); // RTP type, 0x60 = 96 real time, 103 buffered
+   wplist_dict_add_bool(stream, "supportsDynamicStreamID", false);
+   wplist_dict_add_uint(stream, "streamConnectionID", session->session_id); // Hopefully fine since we have one stream per session
+   streams = plist_new_array();
+@@ -3536,11 +3838,43 @@ payload_make_pair_verify2(struct evrtsp_request *req, struct airplay_session *se
+ 
+ /* ------------------------------ Session startup --------------------------- */
+ 
++// airplay-router: the speaker is there but doesn't take buffered audio
++static void
++buffered_failure(struct airplay_session *session)
++{
++  struct output_device *device = outputs_device_get(session->device_id);
++  int callback_id = session->callback_id;
++  char path[64];
++  bool is_refused;
++
++  // Else it is the connection that was lost
++  is_refused = session->state == AIRPLAY_STATE_RECORD || (session->anchor_since > 0 && now_ms() - session->anchor_since > BUFFERED_REFUSED_MS);
++  if (!device || !is_refused)
++    {
++      session_failure(session);
++      return;
++    }
++
++  DPRINTF(E_LOG, L_AIRPLAY, "'%s' refuses buffered audio: back to realtime\n", session->devname);
++
++  buffered_path(path, sizeof(path), session);
++  unlink(path);
++
++  session_cleanup(session);
++  airplay_device_start(device, callback_id);
++}
++
+ static void
+ start_failure(struct airplay_session *session)
+ {
+   struct output_device *device;
+ 
++  if (session->buffered && session->state == AIRPLAY_STATE_RECORD)
++    {
++      buffered_failure(session);
++      return;
++    }
++
+   device = outputs_device_get(session->device_id);
+   if (!device)
+     {
+@@ -3610,9 +3944,21 @@ response_handler_record(struct evrtsp_request *req, struct airplay_session *sess
+   return AIRPLAY_SEQ_CONTINUE;
+ }
+ 
++static void
++buffered_event_cb(struct bufferevent *bev, short what, void *arg)
++{
++  struct airplay_session *session = arg;
++
++  DPRINTF(E_LOG, L_AIRPLAY, "Data connection to '%s' lost: %s\n", session->devname, (what & BEV_EVENT_EOF) ? "closed" : strerror(errno));
++
++  bufferevent_disable(bev, EV_READ | EV_WRITE);
++  deferred_session_failure(session);
++}
++
+ static enum airplay_seq_type
+ response_handler_setup_stream(struct evrtsp_request *req, struct airplay_session *session)
+ {
++  int yes = 1;
+   plist_t response;
+   plist_t streams;
+   plist_t stream;
+@@ -3657,21 +4003,30 @@ response_handler_setup_stream(struct evrtsp_request *req, struct airplay_session
+       session->control_port = uintval;
+     }
+ 
+-  if (session->data_port == 0 || session->control_port == 0)
++  if (session->data_port == 0 || (session->control_port == 0 && !session->buffered))
+     {
+       DPRINTF(E_LOG, L_AIRPLAY, "Missing port number in reply from '%s' (d=%u, c=%u)\n", session->devname, session->data_port, session->control_port);
+       goto error;
+     }
+ 
+-  DPRINTF(E_DBG, L_AIRPLAY, "Negotiated UDP streaming session; ports d=%u c=%u e=%u\n", session->data_port, session->control_port, session->events_port);
++  DPRINTF(E_DBG, L_AIRPLAY, "Negotiated streaming session; ports d=%u c=%u e=%u\n", session->data_port, session->control_port, session->events_port);
+ 
+-  session->server_fd = net_connect(session->address, session->data_port, SOCK_DGRAM, "AirPlay data");
++  session->server_fd = net_connect(session->address, session->data_port, session->buffered ? SOCK_STREAM : SOCK_DGRAM, "AirPlay data");
+   if (session->server_fd < 0)
+     {
+       DPRINTF(E_LOG, L_AIRPLAY, "Could not connect to data port of '%s'\n", session->devname);
+       goto error;
+     }
+ 
++  if (session->buffered)
++    {
++      setsockopt(session->server_fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
++      evutil_make_socket_nonblocking(session->server_fd);
++      CHECK_NULL(L_AIRPLAY, session->data_bev = bufferevent_socket_new(evbase_player, session->server_fd, 0));
++      bufferevent_setcb(session->data_bev, NULL, NULL, buffered_event_cb, session);
++      bufferevent_enable(session->data_bev, EV_READ | EV_WRITE);
++    }
++
+   session->state = AIRPLAY_STATE_SETUP;
+ 
+   plist_free(response);
+@@ -3830,6 +4185,50 @@ response_handler_flush(struct evrtsp_request *req, struct airplay_session *sessi
+   return AIRPLAY_SEQ_CONTINUE;
+ }
+ 
++static enum airplay_seq_type
++response_handler_flushbuffered(struct evrtsp_request *req, struct airplay_session *session)
++{
++  session->is_anchoring = false;
++  session->anchor_due = 0; // A cut may have ended meanwhile
++  return response_handler_flush(req, session);
++}
++
++static enum airplay_seq_type
++response_handler_cut(struct evrtsp_request *req, struct airplay_session *session)
++{
++  session->is_held = false;
++  bufferevent_write_buffer(session->data_bev, session->held);
++  session->anchor_due = now_ms() + BUFFERED_STOP_MS;
++
++  return AIRPLAY_SEQ_CONTINUE;
++}
++
++// A speaker may refuse until it has measured our clock
++static enum airplay_seq_type
++response_handler_anchor(struct evrtsp_request *req, struct airplay_session *session)
++{
++  uint64_t now = now_ms();
++
++  session->is_anchoring = false;
++
++  if (req->response_code == RTSP_OK)
++    {
++      DPRINTF(E_INFO, L_AIRPLAY, "'%s' plays buffered audio, reserve %d ms\n", session->devname, (int)(session->anchor_ns / 1000000 - (int64_t)now));
++      session->is_held = false;
++      session->anchor_since = 0;
++      bufferevent_write_buffer(session->data_bev, session->held);
++      return AIRPLAY_SEQ_CONTINUE;
++    }
++
++  evbuffer_drain(session->held, evbuffer_get_length(session->held));
++  session->is_held = true;
++  session->anchor_retry = now + BUFFERED_RETRY_MS;
++  if (session->anchor_since == 0)
++    session->anchor_since = now;
++
++  return (now - session->anchor_since > BUFFERED_REFUSED_MS) ? AIRPLAY_SEQ_ABORT : AIRPLAY_SEQ_CONTINUE;
++}
++
+ static enum airplay_seq_type
+ response_handler_teardown(struct evrtsp_request *req, struct airplay_session *session)
+ {
+@@ -4210,6 +4609,9 @@ static struct airplay_seq_definition airplay_seq_definition[] =
+   { AIRPLAY_SEQ_FEEDBACK, NULL, session_failure },
+   { AIRPLAY_SEQ_MRP_NOWPLAYING, mrp_nowplaying_done, mrp_nowplaying_failure },
+   { AIRPLAY_SEQ_MRP_PLAYBACKSTATE, NULL, mrp_playbackstate_failure },
++  { AIRPLAY_SEQ_ANCHOR, NULL, buffered_failure },
++  { AIRPLAY_SEQ_CUT, NULL, buffered_failure },
++  { AIRPLAY_SEQ_FLUSH_BUFFERED, session_status, session_failure },
+ };
+ 
+ // The size of the second array dimension MUST at least be the size of largest
+@@ -4288,6 +4690,17 @@ static struct airplay_seq_request airplay_seq_request[][8] =
+   {
+     { AIRPLAY_SEQ_MRP_PLAYBACKSTATE, "POST /command (updateMRPlaybackState)", EVRTSP_REQ_POST, payload_make_mrp_playbackstate, NULL, "application/x-apple-binary-plist", "/command", true },
+   },
++  {
++    { AIRPLAY_SEQ_ANCHOR, "SETRATEANCHORTIME (play)", EVRTSP_REQ_SETRATEANCHORTIME, payload_make_anchor, response_handler_anchor, "application/x-apple-binary-plist", NULL, true },
++  },
++  {
++    { AIRPLAY_SEQ_CUT, "SETRATEANCHORTIME (stop)", EVRTSP_REQ_SETRATEANCHORTIME, payload_make_rate_zero, NULL, "application/x-apple-binary-plist", NULL, true },
++    { AIRPLAY_SEQ_CUT, "FLUSHBUFFERED", EVRTSP_REQ_FLUSHBUFFERED, payload_make_flushbuffered, response_handler_cut, "application/x-apple-binary-plist", NULL, true },
++  },
++  {
++    { AIRPLAY_SEQ_FLUSH_BUFFERED, "SETRATEANCHORTIME (stop)", EVRTSP_REQ_SETRATEANCHORTIME, payload_make_rate_zero, NULL, "application/x-apple-binary-plist", NULL, true },
++    { AIRPLAY_SEQ_FLUSH_BUFFERED, "FLUSHBUFFERED", EVRTSP_REQ_FLUSHBUFFERED, payload_make_flushbuffered, response_handler_flushbuffered, "application/x-apple-binary-plist", NULL, true },
++  },
+ };
+ 
+ 
+@@ -4659,6 +5072,8 @@ airplay_device_cb(const char *name, const char *type, const char *domain, const
+     extra->supports_auth_setup = true;
+   if (keyval_get(&features_kv, "SupportsPTP") && !(devcfg && cfg_getbool(devcfg, "ptp_disable")) && !airplay_ptp_is_disabled)
+     extra->use_ptp = true;
++  if (keyval_get(&features_kv, "SupportsBufferedAudio"))
++    extra->supports_buffered = true;
+   if (keyval_get(&features_kv, "SupportsSetPeersExtendedMessage"))
+     extra->supports_setpeersx = true;
+ 
+@@ -4789,7 +5204,12 @@ airplay_device_flush(struct output_device *device, int callback_id)
+ 
+   session->callback_id = callback_id;
+ 
+-  sequence_start(AIRPLAY_SEQ_FLUSH, session, NULL, "flush");
++  if (session->buffered)
++    {
++      session->is_anchoring = true;
++      session->anchor_due = 0;
++    }
++  sequence_start(session->buffered ? AIRPLAY_SEQ_FLUSH_BUFFERED : AIRPLAY_SEQ_FLUSH, session, NULL, "flush");
+ 
+   mrp_playbackstate_send(session, AIRPLAY_MRP_PAUSED);
+ 
+@@ -4835,6 +5255,9 @@ airplay_write(struct output_buffer *obuf)
    struct airplay_session *session;
    int i;
  
@@ -514,7 +1210,7 @@ index 4c4b6b57..0afc127c 100644
    for (ams = airplay_master_sessions; ams; ams = ams->next)
      {
        for (i = 0; obuf->data[i].buffer; i++)
-@@ -4868,7 +4915,7 @@ airplay_write(struct output_buffer *obuf)
+@@ -4868,7 +5291,7 @@ airplay_write(struct output_buffer *obuf)
    // initialization sync and rtp packets via packets_sync_send and packets_send)
    for (session = airplay_sessions; session; session = session->next)
      {
@@ -523,8 +1219,16 @@ index 4c4b6b57..0afc127c 100644
  	continue;
  
        // Start sending progress to keep ATV's alive
+@@ -5004,6 +5427,7 @@ struct output_definition output_airplay =
+   .device_volume_set = airplay_set_volume_one,
+   .device_volume_to_pct = airplay_volume_to_pct,
+   .write = airplay_write,
++  .cut = airplay_cut,
+   .metadata_prepare = airplay_metadata_prepare,
+   .metadata_send = airplay_metadata_send,
+   .metadata_purge = airplay_metadata_purge,
 diff --git a/src/player.c b/src/player.c
-index 134a43ba..d42e3afe 100644
+index 134a43ba..b90b2f32 100644
 --- a/src/player.c
 +++ b/src/player.c
 @@ -262,6 +262,12 @@ struct player_session
@@ -590,7 +1294,7 @@ index 134a43ba..d42e3afe 100644
      }
  
    if (*nbytes == 0 || pb_session.quality.channels == 0)
-@@ -1268,6 +1288,21 @@ source_read(int *nbytes, int *nsamples, uint8_t *buf, int len)
+@@ -1268,6 +1288,24 @@ source_read(int *nbytes, int *nsamples, uint8_t *buf, int len)
    return 0;
  }
  
@@ -609,10 +1313,13 @@ index 134a43ba..d42e3afe 100644
 +#define TIMED_MARGIN_MS 400
 +#define TIMED_CATCH_UP_MS 20
 +
++// Set by player_cut()
++static int64_t cut_until_ns;
++
  static void
  playback_cb(int fd, short what, void *arg)
  {
-@@ -1347,9 +1382,12 @@ playback_cb(int fd, short what, void *arg)
+@@ -1347,9 +1385,16 @@ playback_cb(int fd, short what, void *arg)
  	  break;
  	}
  
@@ -623,11 +1330,15 @@ index 134a43ba..d42e3afe 100644
 +      if (pb_session.is_timed && timed_lag_ms() > (int64_t)outputs_buffer_duration_ms_get() - TIMED_MARGIN_MS)
 +	i++; // Too late: drop it and read more
 +      else
-+	outputs_write(pb_session.buffer, nbytes, nsamples, &pb_session.quality, &pb_session.pts);
++	{
++	  if (pb_session.is_timed && pb_session.pts.tv_sec * INT64_C(1000000000) + pb_session.pts.tv_nsec < cut_until_ns)
++	    memset(pb_session.buffer, 0, nbytes);
++	  outputs_write(pb_session.buffer, nbytes, nsamples, &pb_session.quality, &pb_session.pts);
++	}
  
        if (nbytes < pb_session.bufsize)
  	{
-@@ -1370,6 +1408,16 @@ playback_cb(int fd, short what, void *arg)
+@@ -1370,6 +1415,16 @@ playback_cb(int fd, short what, void *arg)
  	  if (i == 1 && pb_session.read_deficit > pb_session.bufsize)
  	    i = 2;
  	}
@@ -644,7 +1355,7 @@ index 134a43ba..d42e3afe 100644
      }
  
    if (pb_session.read_deficit_max && pb_session.read_deficit > pb_session.read_deficit_max)
-@@ -1581,7 +1629,11 @@ device_flush_cb(struct output_device *device, enum output_device_state status)
+@@ -1581,7 +1636,11 @@ device_flush_cb(struct output_device *device, enum output_device_state status)
  
    DPRINTF(E_DBG, L_PLAYER, "Callback from %s device %s to device_flush_cb (status %d)\n", device->type_name, device->name, status);
  
@@ -656,7 +1367,7 @@ index 134a43ba..d42e3afe 100644
    if (player_flush_pending > 0)
      {
        player_flush_pending--;
-@@ -1589,9 +1641,6 @@ device_flush_cb(struct output_device *device, enum output_device_state status)
+@@ -1589,9 +1648,6 @@ device_flush_cb(struct output_device *device, enum output_device_state status)
  	input_buffer_full_cb(player_playback_start);
      }
  
@@ -665,6 +1376,45 @@ index 134a43ba..d42e3afe 100644
 - out:
    commands_exec_end(cmdbase, 0);
  }
+ 
+@@ -3463,6 +3519,22 @@ player_playback_pause(void)
+  * @return Returns 0 on success and a negative value on error
+  */
+ 
++static enum command_state
++playback_cut(void *arg, int *retval)
++{
++  cut_until_ns = *(int64_t *)arg;
++  outputs_cut();
++
++  *retval = 0;
++  return COMMAND_END;
++}
++
++int
++player_cut(int64_t until_ns)
++{
++  return commands_exec_sync(cmdbase, playback_cut, NULL, &until_ns);
++}
++
+ int
+ player_playback_flush(void)
+ {
+diff --git a/src/player.h b/src/player.h
+index e0b42aaf..cc02ac1d 100644
+--- a/src/player.h
++++ b/src/player.h
+@@ -159,6 +159,11 @@ player_playback_pause(void);
+ int
+ player_playback_flush(void);
+ 
++// airplay-router: the audio of a timed input is silence until this pts (ns),
++// and what the outputs already have is dropped by those that can
++int
++player_cut(int64_t until_ns);
++
+ int
+ player_playback_seek(int seek_ms, enum player_seek_mode seek_mode);
  
 diff --git a/src/ptpd.c b/src/ptpd.c
 index f471958e..2353f3f3 100644
