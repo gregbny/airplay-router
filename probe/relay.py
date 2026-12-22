@@ -165,8 +165,6 @@ class Forwarder:
             for flags, play_time, audio in parser.feed(os.read(fd, 65536)):
                 if flags & (FLUSH | STOP):
                     chunker.take()
-                if flags & FLUSH:
-                    self.send(control_record(flush=True))
                 if flags & STOP:
                     self.send(control_record(stop=True))
                 if flags & TIMED and audio:

@@ -13,6 +13,8 @@ The relay is a first version. It works on any stream whose audio arrives more th
 play time, which was the case of the iPhone and Mac streams measured so far. Known limits:
 
 - a start loses the first moments of the audio, while the speakers connect;
+- a pause is heard about 1.3 s late, and keeps the speakers in use for up to 10 minutes: they get
+  silence, because emptying them makes some HomePods drop the connection;
 - titles, artwork and the speakers' own play/pause buttons are not relayed;
 - stereo, 44.1 kHz, 16 bits.
 
