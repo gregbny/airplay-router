@@ -220,6 +220,13 @@ class SenderTest(unittest.TestCase):
         self.sender.change({"id": "2", "buffered": False})
         self.assertFalse((sender.BUFFERED_DIR / "2").exists())
 
+    def test_a_new_offset_needs_a_new_connection(self):
+        self.sender.change({"id": "2", "offset_ms": 0})  # the same: nothing to interrupt
+        self.assertEqual(self.puts, [("2", {"offset_ms": 0})])
+        self.puts.clear()
+        self.sender.change({"id": "2", "offset_ms": -120})
+        self.assertEqual(self.puts, [("2", {"offset_ms": -120}), ("2", {"selected": False}), ("2", {"selected": True})])
+
     def test_the_sound_is_cut_only_if_there_is_some(self):
         asked = []
         self.sender.ask = lambda path, *_: asked.append(path)

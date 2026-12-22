@@ -124,6 +124,7 @@ class Sender:
         if "follow" in values:
             (self.fixed.discard if values["follow"] is True else self.fixed.add)(speaker)
             self.save()
+        reconnect = False
         if type(values.get("buffered")) is bool:
             if values["buffered"]:
                 self.buffered.add(speaker)
@@ -132,11 +133,13 @@ class Sender:
                 self.buffered.discard(speaker)
                 (BUFFERED_DIR / speaker).unlink(missing_ok=True)
             self.save()
-            if known[speaker]["selected"]:  # it takes effect when the speaker connects
-                self.put(speaker, {"selected": False})
-                values["selected"] = True
+            reconnect = True
         if type(values.get("offset_ms")) is int and -400 <= values["offset_ms"] <= 1000:
             self.put(speaker, {"offset_ms": values["offset_ms"]})
+            reconnect = reconnect or values["offset_ms"] != known[speaker]["offset_ms"]
+        if reconnect and known[speaker]["selected"]:  # both take effect when the speaker connects
+            self.put(speaker, {"selected": False})
+            values["selected"] = True
         if type(values.get("selected")) is bool:
             if values["selected"] and self.volume is not None:
                 self.put(speaker, {"volume": self.volume})

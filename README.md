@@ -52,6 +52,10 @@ Speakers follow the volume of the device that plays. Untick that for a speaker t
 drives, such as a WiiM with [wiim-volsync](https://github.com/gregbny/wiim-volsync): it then gets the
 volume once, when the stream starts.
 
+The delay of a speaker (positive = later) lines it up with the others. It takes effect when the speaker
+connects, so changing it silences that speaker for about 3 seconds. A WiiM's own multiroom delay, which
+wiim-volsync sets, may add to it.
+
 "Instant pause" is a setting of each speaker, off by default and experimental. The speaker then gets
 AirPlay's buffered audio instead of the realtime kind, and can be told to drop what it has in advance.
 If it refuses, the sender goes back to realtime by itself after about 10 seconds and its page says so.

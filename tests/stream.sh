@@ -166,7 +166,7 @@ ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 time.sleep(3)  # at the end of a stream OwnTone empties the speakers, then keeps them 10 s more
 
-def compare(what, seconds):
+def compare(what, seconds, offsets=(0, 0)):
     names = ("direct", "room", "refusing")
     runs = [subprocess.Popen(["docker", "exec", name, "python3", "/onsets.py", str(seconds), what],
                              stdout=subprocess.PIPE, text=True) for name in names]
@@ -175,8 +175,8 @@ def compare(what, seconds):
     print("  direct bursts in s:", [round((o - direct["onsets"][0]) / 1000, 3) for o in direct["onsets"]])
     print(f"{what}: blocks direct={direct['blocks']}, clocks apart by {direct['ppm']} ppm", flush=True)
     # "Direct" may connect after the first burst: that one, 3 s before its first, can't be compared
-    results = [[round(r - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in one["onsets"]
-                if r > direct["onsets"][0] - 1500] for one in relayed]
+    results = [[round(r - o - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in one["onsets"]
+                if r > direct["onsets"][0] - 1500] for one, o in zip(relayed, offsets)]
     for name, one, errors in zip(names[1:], relayed, results):
         print(f"  {name}: blocks={one['blocks']}, relay error in ms: {errors}", flush=True)
     for name, errors in zip(names[1:], results):
@@ -207,6 +207,14 @@ wait("playback restarted", lambda: "restarting playback" in sender_log())
 assert sender_log().count(REFUSED) > refused, "the refusal was not tested"
 time.sleep(5)
 compare("after a stuck player", 14)
+offsets = {"Room": 150, "Refusing": -80}  # while they play, one buffered and one realtime
+for name, ms in offsets.items():
+    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": ms})
+time.sleep(5)
+compare("with offsets of 150 and -80 ms", 14, (150, -80))
+for name in offsets:
+    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": 0})
+time.sleep(5)
 if int(os.environ.get("SOAK") or 0):  # does the error settle or grow?
     ask(OWNTONE + "/api/player/repeat?state=single", "PUT")
     compare("soak", int(os.environ["SOAK"]))

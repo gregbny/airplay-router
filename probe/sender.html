@@ -31,12 +31,12 @@ a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-si
 const T = {
   en: { title:"Relay speakers", intro:"What the virtual speaker receives is played here, in sync.", follow:"Follows the sender's volume",
     buffered:"Instant pause (buffered audio, experimental)", refused:"refused by this speaker, normal mode in use",
-    offset:"Offset (ms)", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
+    offset:"Delay (ms, + = later, the speaker reconnects)", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
     late:"late chunks", help:"Untick the volume for a speaker that something else drives, such as a WiiM with wiim-volsync.",
     report:"Full report", log:"Log", offline:"The container doesn't answer." },
   fr: { title:"Enceintes du relais", intro:"Ce que reçoit l'enceinte virtuelle est joué ici, en synchro.", follow:"Suit le volume de l'émetteur",
     buffered:"Pause immédiate (audio buffered, à l'essai)", refused:"refusé par cette enceinte, mode normal utilisé",
-    offset:"Décalage (ms)", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
+    offset:"Délai (ms, + = plus tard, l'enceinte se reconnecte)", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
     late:"blocs en retard", help:"Décoche le volume pour une enceinte pilotée par autre chose, comme un WiiM avec wiim-volsync.",
     report:"Rapport complet", log:"Journal", offline:"Le conteneur ne répond pas." },
 };
@@ -44,6 +44,7 @@ const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ =
 document.documentElement.lang = lang;
 document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
 let shown = "";
+const timers = {};
 async function change(values) {
   const r = await fetch("/api/speaker", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(values) });
   shown = ""; if (r.ok) show(await r.json());
@@ -61,7 +62,9 @@ function speaker(s) {
   on.checked = s.selected; on.onchange = () => change({ id:s.id, selected:on.checked });
   f.checked = s.follow; f.onchange = () => change({ id:s.id, follow:f.checked });
   b.checked = s.buffered; b.onchange = () => change({ id:s.id, buffered:b.checked });
-  o.value = s.offset_ms; o.min = -400; o.max = 1000; o.step = 5; o.onchange = () => change({ id:s.id, offset_ms:Number(o.value) });
+  o.value = s.offset_ms; o.min = -400; o.max = 1000; o.step = 5; 
+  // The speaker reconnects at each change: wait for the last click on the arrows
+  o.onchange = () => { clearTimeout(timers[s.id]); timers[s.id] = setTimeout(() => change({ id:s.id, offset_ms:Math.round(Number(o.value)) }), 1000); };
   div.append(name, follow, buffered, offset);
   return div;
 }
