@@ -99,8 +99,9 @@ class RelayTest(unittest.TestCase):
             self.addCleanup(os.close, reader)
             receiver = relay.Receiver(pipe, 1000, print, lambda *_: None, stuck.set)
             due = time.monotonic_ns() + 60_000_000_000
-            while not receiver.blocked_until:
+            for _ in range(20):  # more than any pipe holds
                 receiver.audio(due, bytes(17640))
+                due += 100_000_000
             self.assertTrue(stuck.wait(1))
             began = time.monotonic()
             for _ in range(20):
