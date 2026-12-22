@@ -1,0 +1,121 @@
+import http.client
+import json
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "probe"))
+import app
+
+
+class ProbeTest(unittest.TestCase):
+    def setUp(self):
+        # a short path: Unix socket paths are limited to about 100 characters
+        self.folder = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(self.folder.cleanup)
+        self.path = Path(self.folder.name)
+        self.probe = app.Probe(self.path, self.path)
+
+    def stream(self, leads, connection=1, kind=96):
+        self.probe.event({"ev": "session", "conn": connection, "type": kind, "announced": 0})
+        for lead in leads:
+            self.probe.event({"ev": "packet", "conn": connection, "type": kind, "lead": lead})
+        return self.probe.state()["sessions"][-1]
+
+    def test_verdicts(self):
+        self.assertEqual(self.stream([1900.0] * 300)["verdict"], "good")
+        self.assertEqual(self.stream([400.0] * 300)["verdict"], "tight")
+        self.assertEqual(self.stream([120.0] * 300)["verdict"], "bad")
+        self.assertEqual(self.stream([1900.0] * 10)["verdict"], "wait")
+
+    def test_slow_start_counts(self):
+        session = self.stream([150.0] + [4000.0] * 1000, kind=103)
+        self.assertEqual((session["usable"], session["median"]), (150, 4000))
+
+    def test_each_play_is_a_start(self):
+        self.stream([600.0, 700.0])
+        self.probe.event({"ev": "play", "conn": 1})
+        self.probe.event({"ev": "packet", "conn": 1, "type": 96, "lead": 800.0})
+        self.assertEqual(self.probe.state()["sessions"][-1]["starts"], [600, 800])
+
+    def test_unsettled_clock_and_other_connections_are_ignored(self):
+        self.stream([500.0, 9e9, -9e9])
+        self.probe.event({"ev": "packet", "conn": 2, "type": 96, "lead": 1.0})
+        session = self.probe.state()["sessions"][-1]
+        self.assertEqual((session["packets"], session["ignored"], session["minimum"]), (1, 2, 500))
+
+    def test_sender_details_and_latency(self):
+        self.probe.event({"ev": "sender", "conn": 1, "values": {"model": "Mac"}})
+        self.stream([500.0])
+        self.probe.event({"ev": "sender_latency", "conn": 1, "frames": 77175, "rate": 44100})
+        session = self.probe.state()["sessions"][-1]
+        self.assertEqual((session["sender"]["model"], session["sender_latency"]), ("Mac", 1750))
+        self.assertIn("sender_latency=1750", self.probe.report())
+
+    def test_saved_and_loaded(self):
+        self.stream([500.0] * 3)
+        self.probe.settings({"announced": 500, "label": " Mac "})
+        self.stream([600.0])
+        again = app.Probe(self.path, self.path)
+        self.assertEqual((again.announced, again.label, len(again.past)), (500, "Mac", 1))
+        self.assertEqual((self.path / "latency_ms").read_text(), "500\n")
+
+    def test_broken_file(self):
+        (self.path / "sessions.json").write_text("{")
+        self.assertEqual(app.Probe(self.path, self.path).past, [])
+
+    def test_socket_and_web(self):
+        receiver = app.listen(self.probe, self.path)
+        self.addCleanup(receiver.close)
+        sender = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(sender.close)
+        for text in (b"rubbish", b'{"ev":"session","conn":1,"type":96,"announced":0}',
+                     b'{"ev":"packet","conn":1,"type":96,"lead":512.3}'):
+            sender.sendto(text, str(self.path / "events.sock"))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler(self.probe))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def ask(method, path, body=None, kind="application/json"):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            connection.request(method, path, body, {"Content-Type": kind})
+            response = connection.getresponse()
+            result = response.status, response.read()
+            connection.close()
+            return result
+
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            sessions = json.loads(ask("GET", "/api/state")[1])["sessions"]
+            if sessions:
+                break
+            time.sleep(0.02)
+        self.assertEqual(sessions[0]["last"], 512)
+        self.assertEqual(ask("GET", "/")[0], 200)
+        self.assertEqual(ask("GET", "/report.txt")[0], 200)
+        self.assertEqual(ask("POST", "/api/settings", '{"announced": 300}')[0], 200)
+        self.assertEqual(self.probe.announced, 300)
+        for bad in ('{"announced": -1}', '{"announced": true}', '{"announced": "5"}', "[", "[1]"):
+            self.assertEqual(ask("POST", "/api/settings", bad)[0], 400, bad)
+        self.assertEqual(ask("POST", "/api/clear", "{}", "text/plain")[0], 415)
+        self.assertEqual(ask("POST", "/api/clear", "{}")[0], 200)
+        self.assertEqual(self.probe.state()["sessions"], [])
+
+    def test_helpers(self):
+        header = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+        routes = (header + "docker0 000011AC 00000000 0001 0 0 0 0000FFFF 0 0 0\n"
+                  "wlan0 00000000 0101A8C0 0003 0 0 600 00000000 0 0 0\n"
+                  "br0 00000000 0101A8C0 0003 0 0 100 00000000 0 0 0\n")
+        self.assertEqual(app.default_route_interface(routes), "br0")
+        self.assertIsNone(app.default_route_interface(header))
+        self.assertEqual(app.quote('a"b\\c\n'), 'a\\"b\\\\c')
+
+
+if __name__ == "__main__":
+    unittest.main()

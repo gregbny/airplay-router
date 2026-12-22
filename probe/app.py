@@ -1,0 +1,417 @@
+"""airplay-router, step 1: how far ahead of play time do Apple devices send audio?
+
+Runs the AirPlay 2 receiver (dbus, avahi, nqptp, a patched shairport-sync), collects the timing
+events it sends, and serves the results on a small web page. Standard library only.
+"""
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+VERSION = os.environ.get("VERSION", "dev")
+PORT = int(os.environ.get("PORT") or 8090)
+AIRPLAY_PORT = int(os.environ.get("AIRPLAY_PORT") or 7000)
+NAME = os.environ.get("NAME") or "Maison (test)"
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
+RUN_DIR = Path(os.environ.get("RUN_DIR", "/run/probe"))
+HERE = Path(__file__).parent
+
+BUCKET_MS = 5  # width of the lead time histogram's buckets
+CRAZY_MS = 20_000  # beyond this the clocks are not in step yet: not a measurement
+MAX_SESSIONS = 100
+MAX_ANNOUNCED_MS = 5000
+# Lead the relay needs: about 250 ms for a wired sender, plus room for Wi-Fi speakers.
+GOOD_MS = 500
+TIGHT_MS = 300
+
+
+def percentile(histogram, fraction):
+    """The lead time (ms) below which `fraction` of the packets are."""
+    total = sum(histogram.values())
+    if not total:
+        return None
+    wanted, seen = fraction * total, 0
+    for bucket in sorted(histogram):
+        seen += histogram[bucket]
+        if seen >= wanted:
+            return bucket * BUCKET_MS
+    return None
+
+
+def default_route_interface(routes):
+    """The interface of the IPv4 default route with the lowest metric (/proc/net/route)."""
+    best = None
+    for line in routes.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) > 7 and fields[1] == "00000000" and fields[7] == "00000000":
+            metric = int(fields[6])
+            if best is None or metric < best[0]:
+                best = (metric, fields[0])
+    return best[1] if best else None
+
+
+class Session:
+    """One stream from one sender, from its SETUP to the next one."""
+
+    def __init__(self, number, label, announced, stream_type, sender):
+        self.number = number
+        self.label = label
+        self.announced = announced
+        self.type = stream_type
+        self.sender = sender
+        self.stream = {}
+        self.started = time.time()
+        self.last_packet = None
+        self.sender_latency = None  # ms, as stated by a realtime sender
+        self.histogram = {}
+        self.starts = []  # lead of the first packet after each start of play
+        self.waiting_start = True
+        self.minimum = None
+        self.last = None
+        self.packets = 0
+        self.ignored = 0
+
+    def packet(self, lead):
+        if abs(lead) > CRAZY_MS:
+            self.ignored += 1
+            return
+        self.packets += 1
+        self.last_packet = time.time()
+        self.last = lead
+        self.minimum = lead if self.minimum is None else min(self.minimum, lead)
+        bucket = int(lead // BUCKET_MS)
+        self.histogram[bucket] = self.histogram.get(bucket, 0) + 1
+        if self.waiting_start:
+            self.waiting_start = False
+            self.starts.append(round(lead))
+
+    def usable(self):
+        """The lead the relay can count on: the slowest starts and the latest 1 % of packets."""
+        low = percentile(self.histogram, 0.01)
+        if low is None:
+            return None
+        return min([low, *self.starts])
+
+    def verdict(self):
+        usable = self.usable()
+        if usable is None or self.packets < 200:
+            return "wait"
+        return "good" if usable >= GOOD_MS else "tight" if usable >= TIGHT_MS else "bad"
+
+    def as_dict(self):
+        return {
+            "number": self.number,
+            "label": self.label,
+            "announced": self.announced,
+            "type": {96: "realtime", 103: "buffered"}.get(self.type, str(self.type)),
+            "sender": self.sender,
+            "stream": self.stream,
+            "started": self.started,
+            "last_packet": self.last_packet,
+            "sender_latency": self.sender_latency,
+            "median": percentile(self.histogram, 0.5),
+            "p1": percentile(self.histogram, 0.01),
+            "minimum": None if self.minimum is None else round(self.minimum),
+            "last": None if self.last is None else round(self.last),
+            "starts": self.starts[-20:],
+            "usable": self.usable(),
+            "verdict": self.verdict(),
+            "packets": self.packets,
+            "ignored": self.ignored,
+        }
+
+
+class Probe:
+    """All the measurements, and the settings of the test."""
+
+    def __init__(self, data_dir, run_dir):
+        self.lock = threading.Lock()
+        self.file = data_dir / "sessions.json"
+        self.latency_file = run_dir / "latency_ms"
+        self.announced = 0
+        self.label = ""
+        self.past = []  # finished sessions, as dictionaries
+        self.current = None
+        self.senders = {}  # connection number -> what the sender says about itself
+        self.log = deque(maxlen=400)
+        self.load()
+        self.write_latency()
+
+    def load(self):
+        try:
+            saved = json.loads(self.file.read_text())
+            self.announced = int(saved["announced"])
+            self.label = str(saved["label"])
+            self.past = list(saved["sessions"])
+        except FileNotFoundError:
+            pass
+        except (ValueError, KeyError, TypeError) as error:
+            self.add_log("probe", f"{self.file} can't be read, starting afresh: {error!r}")
+
+    def save(self):
+        sessions = self.all_sessions()
+        temporary = self.file.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps({"announced": self.announced, "label": self.label, "sessions": sessions})
+        )
+        temporary.replace(self.file)
+
+    def write_latency(self):
+        temporary = self.latency_file.with_suffix(".tmp")
+        temporary.write_text(f"{self.announced}\n")
+        temporary.replace(self.latency_file)
+
+    def add_log(self, source, line):
+        self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
+        print(f"{source}: {line}", flush=True)
+
+    def all_sessions(self):
+        current = [self.current.as_dict()] if self.current and self.current.packets else []
+        return (self.past + current)[-MAX_SESSIONS:]
+
+    def event(self, event):
+        with self.lock:
+            kind, connection = event["ev"], event["conn"]
+            if kind == "packet":
+                if self.current and self.current.connection == connection:
+                    self.current.packet(event["lead"])
+                return
+            if kind == "sender":
+                self.senders = {connection: event["values"]}
+            elif kind == "session" and event["type"] in (96, 103):
+                self.past = self.all_sessions()
+                number = self.past[-1]["number"] + 1 if self.past else 1
+                self.current = Session(
+                    number,
+                    self.label,
+                    event["announced"],
+                    event["type"],
+                    self.senders.get(connection, {}),
+                )
+                self.current.connection = connection
+                self.save()
+            elif self.current and self.current.connection == connection:
+                if kind == "stream":
+                    self.current.stream = event["values"]
+                elif kind == "sender_latency" and event["rate"]:
+                    self.current.sender_latency = round(event["frames"] * 1000 / event["rate"])
+                elif kind == "play":
+                    self.current.waiting_start = True
+                elif kind in ("pause", "teardown"):
+                    self.save()
+            self.add_log("event", json.dumps(event, ensure_ascii=False))
+
+    def settings(self, values):
+        with self.lock:
+            if "announced" in values:
+                announced = values["announced"]
+                if type(announced) is not int or not 0 <= announced <= MAX_ANNOUNCED_MS:
+                    raise ValueError("announced")
+                self.announced = announced
+                self.write_latency()
+            if "label" in values:
+                if not isinstance(values["label"], str):
+                    raise ValueError("label")
+                self.label = values["label"].strip()[:80]
+                if self.current and time.time() - self.current.started < 5:
+                    self.current.label = self.label
+            self.save()
+
+    def clear(self):
+        with self.lock:
+            self.past, self.current = [], None
+            self.save()
+
+    def state(self):
+        with self.lock:
+            return {
+                "name": NAME,
+                "version": VERSION,
+                "announced": self.announced,
+                "label": self.label,
+                "now": time.time(),
+                "sessions": self.all_sessions(),
+                "log": list(self.log)[-60:],
+            }
+
+    def report(self):
+        with self.lock:
+            lines = [f"airplay-router {VERSION}, {time.strftime('%Y-%m-%d %H:%M:%S')}", ""]
+            for s in self.all_sessions():
+                lines.append(
+                    f"#{s['number']} [{s['label'] or '-'}] {s['type']} announced={s['announced']}"
+                    f" -> {s['verdict']}: usable={s['usable']} median={s['median']} p1={s['p1']}"
+                    f" min={s['minimum']} starts={s['starts']} sender_latency={s['sender_latency']}"
+                    f" packets={s['packets']} ignored={s['ignored']}"
+                )
+                lines.append(f"   sender={json.dumps(s['sender'], ensure_ascii=False)}")
+                lines.append(f"   stream={json.dumps(s['stream'], ensure_ascii=False)}")
+            return "\n".join([*lines, "", "--- log ---", *self.log, ""])
+
+
+def listen(probe, run_dir):
+    path = run_dir / "events.sock"
+    path.unlink(missing_ok=True)
+    receiver = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    receiver.bind(str(path))
+
+    def loop():
+        while True:
+            data = receiver.recv(16384)
+            try:
+                probe.event(json.loads(data))
+            except Exception as error:  # one bad event must not stop the measurements
+                probe.add_log("probe", f"event dropped ({error!r}): {data[:300]!r}")
+
+    threading.Thread(target=loop, daemon=True).start()
+    return receiver
+
+
+def make_handler(probe):
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, body, content_type="application/json"):
+            if not isinstance(body, bytes):
+                body = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/":
+                self.reply(200, (HERE / "index.html").read_bytes(), "text/html")
+            elif self.path == "/api/state":
+                self.reply(200, probe.state())
+            elif self.path == "/report.txt":
+                self.reply(200, probe.report(), "text/plain")
+            else:
+                self.reply(404, {"error": "not found"})
+
+        def do_POST(self):
+            # JSON only, so that another web site can't post here from a browser at home
+            if self.headers.get_content_type() != "application/json":
+                return self.reply(415, {"error": "JSON expected"})
+            try:
+                values = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if not isinstance(values, dict):
+                    raise ValueError("an object is expected")
+                if self.path == "/api/settings":
+                    probe.settings(values)
+                elif self.path == "/api/clear":
+                    probe.clear()
+                else:
+                    return self.reply(404, {"error": "not found"})
+            except (ValueError, TypeError) as error:
+                return self.reply(400, {"error": str(error)})
+            self.reply(200, probe.state())
+
+        def log_message(self, *args):
+            pass
+
+    return Handler
+
+
+def quote(text):
+    """For a libconfig string."""
+    return "".join(c for c in text if c >= " ").replace("\\", "\\\\").replace('"', '\\"')
+
+
+def write_configs(interface):
+    # Avahi: one interface only. On Unraid it would otherwise also publish the addresses of the
+    # Docker bridges, which phones can't reach. IPv4 only, to keep the test simple.
+    allow = f"allow-interfaces={interface}\n" if interface else ""
+    Path("/etc/avahi/avahi-daemon.conf").write_text(
+        "[server]\nhost-name=airplay-router\nuse-ipv4=yes\nuse-ipv6=no\n"
+        f"{allow}[publish]\npublish-hinfo=no\npublish-workstation=no\n"
+    )
+    # blockaudio without a reader: the audio is thrown away, nothing is played.
+    # The long decoded buffer lets the lead of buffered streams be measured up to 5 seconds.
+    Path("/etc/shairport-sync.conf").write_text(
+        f'general = {{\n  name = "{quote(NAME)[:50]}";\n  port = {AIRPLAY_PORT};\n'
+        '  output_backend = "blockaudio";\n  mdns_backend = "avahi";\n'
+        "  audio_backend_buffer_desired_length_in_seconds = 0.1;\n"
+        "  audio_decoded_buffer_desired_length_in_seconds = 5.0;\n};\n"
+        'blockaudio = { name = "/run/probe/audio"; };\n'
+    )
+
+
+class Services:
+    """Starts the daemons in order, copies their output to the log and restarts them."""
+
+    COMMANDS = [
+        ("dbus", ["dbus-daemon", "--system", "--nofork", "--nopidfile"]),
+        ("avahi", ["avahi-daemon", "--no-chroot", "--no-drop-root"]),
+        ("nqptp", ["nqptp"]),
+        ("shairport", ["shairport-sync", "-v"]),
+    ]
+
+    def __init__(self, probe):
+        self.probe = probe
+        self.processes = {}
+        self.stopping = False
+
+    def start(self):
+        for name, command in self.COMMANDS:
+            threading.Thread(target=self.run, args=(name, command), daemon=True).start()
+            time.sleep(1)
+
+    def run(self, name, command):
+        while not self.stopping:
+            if name == "avahi":
+                Path("/run/avahi-daemon/pid").unlink(missing_ok=True)
+            process = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+            )
+            self.processes[name] = process
+            for line in process.stdout:
+                self.probe.add_log(name, line.rstrip())
+            code = process.wait()
+            if not self.stopping:
+                self.probe.add_log(name, f"stopped with code {code}, restarting in 3 s")
+                time.sleep(3)
+
+    def stop(self):
+        self.stopping = True
+        for process in reversed(list(self.processes.values())):
+            process.terminate()
+
+
+def main():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    probe = Probe(DATA_DIR, RUN_DIR)
+    interface = os.environ.get("INTERFACE") or default_route_interface(
+        Path("/proc/net/route").read_text()
+    )
+    probe.add_log("probe", f"airplay-router {VERSION}, interface {interface or 'any'}")
+    write_configs(interface)
+    listen(probe, RUN_DIR)
+    services = Services(probe)
+    server = ThreadingHTTPServer(("", PORT), make_handler(probe))
+
+    def stop(*_):
+        services.stop()
+        with probe.lock:
+            probe.save()
+        os._exit(0)
+
+    # the handler runs in the main thread, which never holds probe.lock: it only serves
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    services.start()
+    probe.add_log("probe", f"web page on port {PORT}")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

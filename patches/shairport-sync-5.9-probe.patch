@@ -1,0 +1,368 @@
+diff --git a/Makefile.am b/Makefile.am
+index 72f83c8..3cef59b 100644
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -35,7 +35,7 @@ noinst_LIBRARIES =
+ 
+ # See below for the flags for the test client program
+ 
+-shairport_sync_SOURCES = shairport.c common.c rtp.c \
++shairport_sync_SOURCES = shairport.c common.c rtp.c probe.c \
+   player.c audio.c loudness.c activity_monitor.c \
+   rtsp.c \
+   mdns/mdns.c mdns/mdns_record.c mdns/mdns_record_set.c mdns/mdns_registry.c mdns/mdns_services.c \
+diff --git a/ap2_buffered_audio_processor.c b/ap2_buffered_audio_processor.c
+index 9d79a5a..228f117 100644
+--- a/ap2_buffered_audio_processor.c
++++ b/ap2_buffered_audio_processor.c
+@@ -24,6 +24,7 @@
+  * OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include "probe.h"
+ #include "ap2_buffered_audio_processor.h"
+ #include "common.h"
+ #include "utilities/rtsp_message_utilities.h"
+@@ -604,6 +605,9 @@ void *rtp_buffered_audio_processor(void *arg) {
+               (lead_time * 1E-9 < (config.audio_decoded_buffer_desired_length + 0.1))) {
+             //            && (audio_decoded_buffer_below_desired_length != 0)
+             very_early_packets_signalled = 0; // reset very early packet warning signaller
++            // this is reached once for each block
++            probe_event("{\"ev\":\"packet\",\"conn\":%d,\"type\":103,\"lead\":%.3f}",
++                        conn->connection_number, lead_time * 1E-6);
+ 
+             // try to identify blocks that are timed to before the last buffer, and drop 'em
+             int64_t time_from_last_buffer_time =
+diff --git a/player.h b/player.h
+index dc1fedd..7f8fca0 100644
+--- a/player.h
++++ b/player.h
+@@ -456,6 +456,7 @@ typedef struct {
+                                // (will be unspecified if not build for AirPlay 2)
+ 
+ #ifdef CONFIG_AIRPLAY_2
++  int32_t probe_sender_latency; // the last one reported by probe_event()
+   uint64_record_t localTimeToAppleAbsoluteTimeOffset; // add this to get_absolute_time_in_ns to get Apple Absolute Time
+   plist_t sessionPlist;
+   char *airplay_gid; // UUID in the Bonjour advertisement -- if NULL, the group UUID is the same as
+diff --git a/probe.c b/probe.c
+new file mode 100644
+index 0000000..fefac7d
+--- /dev/null
++++ b/probe.c
+@@ -0,0 +1,160 @@
++// airplay-router: see probe.h
++#include "probe.h"
++#include <errno.h>
++#include <pthread.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#define PROBE_SOCKET "/run/probe/events.sock"
++#define PROBE_LATENCY_FILE "/run/probe/latency_ms"
++#define PROBE_MAX_LATENCY_MS 5000
++
++static int probe_fd = -1;
++static pthread_once_t probe_once = PTHREAD_ONCE_INIT;
++
++static void probe_open(void) { probe_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0); }
++
++static void probe_send(const char *text, size_t length) {
++  pthread_once(&probe_once, probe_open);
++  if (probe_fd < 0)
++    return;
++  struct sockaddr_un address;
++  memset(&address, 0, sizeof(address));
++  address.sun_family = AF_UNIX;
++  strncpy(address.sun_path, PROBE_SOCKET, sizeof(address.sun_path) - 1);
++  // a lost event only loses one sample, so errors are ignored
++  if (sendto(probe_fd, text, length, MSG_DONTWAIT | MSG_NOSIGNAL, (struct sockaddr *)&address,
++             sizeof(address)) < 0)
++    return;
++}
++
++void probe_event(const char *format, ...) {
++  char text[1024];
++  va_list args;
++  va_start(args, format);
++  int length = vsnprintf(text, sizeof(text), format, args);
++  va_end(args);
++  if ((length > 0) && ((size_t)length < sizeof(text)))
++    probe_send(text, (size_t)length);
++}
++
++unsigned int probe_announced_latency_ms(void) {
++  unsigned int value = 0;
++  FILE *file = fopen(PROBE_LATENCY_FILE, "re");
++  if (file != NULL) {
++    if (fscanf(file, "%u", &value) != 1)
++      value = 0;
++    fclose(file);
++  }
++  return value > PROBE_MAX_LATENCY_MS ? PROBE_MAX_LATENCY_MS : value;
++}
++
++#ifdef CONFIG_AIRPLAY_2
++// Appends to text, always leaving it terminated. Returns 0 when there is no room.
++static int append(char *text, size_t size, size_t *used, const char *format, ...)
++    __attribute__((format(printf, 4, 5)));
++static int append(char *text, size_t size, size_t *used, const char *format, ...) {
++  va_list args;
++  va_start(args, format);
++  int length = vsnprintf(text + *used, size - *used, format, args);
++  va_end(args);
++  if ((length < 0) || ((size_t)length >= size - *used)) {
++    text[*used] = '\0';
++    return 0;
++  }
++  *used += (size_t)length;
++  return 1;
++}
++
++// JSON-escapes in to out, cutting it if it is too long.
++static void escape(const char *in, char *out, size_t size) {
++  size_t used = 0;
++  for (; (*in != '\0') && (used + 7 < size); in++) {
++    unsigned char c = (unsigned char)*in;
++    if ((c == '"') || (c == '\\')) {
++      out[used++] = '\\';
++      out[used++] = (char)c;
++    } else if (c < 0x20) {
++      used += (size_t)snprintf(out + used, size - used, "\\u%04x", c);
++    } else {
++      out[used++] = (char)c;
++    }
++  }
++  out[used] = '\0';
++}
++
++static int is_listed(const char *key, const char *const *list) {
++  for (; *list != NULL; list++)
++    if (strcmp(key, *list) == 0)
++      return 1;
++  return 0;
++}
++
++void probe_plist_event(const char *type, int connection, plist_t dict, const char *const *only) {
++  if ((dict == NULL) || (plist_get_node_type(dict) != PLIST_DICT))
++    return;
++  char text[8192];
++  size_t used = 0;
++  append(text, sizeof(text) - 4, &used, "{\"ev\":\"%s\",\"conn\":%d,\"values\":{", type, connection);
++  int count = 0;
++  plist_dict_iter iterator = NULL;
++  plist_dict_new_iter(dict, &iterator);
++  for (;;) {
++    char *key = NULL;
++    plist_t item = NULL;
++    plist_dict_next_item(dict, iterator, &key, &item);
++    if (key == NULL)
++      break;
++    if ((only == NULL) || is_listed(key, only)) {
++      char safe_key[256];
++      escape(key, safe_key, sizeof(safe_key));
++      const char *comma = count ? "," : "";
++      int added = 0;
++      switch (plist_get_node_type(item)) {
++      case PLIST_BOOLEAN: {
++        uint8_t value = 0;
++        plist_get_bool_val(item, &value);
++        added = append(text, sizeof(text) - 4, &used, "%s\"%s\":%s", comma, safe_key,
++                       value ? "true" : "false");
++      } break;
++      case PLIST_UINT: {
++        uint64_t value = 0;
++        plist_get_uint_val(item, &value);
++        added = append(text, sizeof(text) - 4, &used, "%s\"%s\":%llu", comma, safe_key,
++                       (unsigned long long)value);
++      } break;
++      case PLIST_REAL: {
++        double value = 0;
++        plist_get_real_val(item, &value);
++        if ((value > -1e15) && (value < 1e15)) // JSON has no infinity or NaN
++          added = append(text, sizeof(text) - 4, &used, "%s\"%s\":%.6f", comma, safe_key, value);
++      } break;
++      case PLIST_STRING: {
++        char *value = NULL;
++        plist_get_string_val(item, &value);
++        if (value != NULL) {
++          char safe_value[512];
++          escape(value, safe_value, sizeof(safe_value));
++          added = append(text, sizeof(text) - 4, &used, "%s\"%s\":\"%s\"", comma, safe_key,
++                         safe_value);
++          free(value);
++        }
++      } break;
++      default: // keys and nested values
++        break;
++      }
++      count += added;
++    }
++    free(key);
++  }
++  free(iterator);
++  memcpy(text + used, "}}", 3); // room for this was kept above
++  probe_send(text, used + 2);
++}
++#endif
+diff --git a/probe.h b/probe.h
+new file mode 100644
+index 0000000..b436b44
+--- /dev/null
++++ b/probe.h
+@@ -0,0 +1,19 @@
++// airplay-router: reports timing measurements to a local Unix datagram socket.
++#pragma once
++#include <stdint.h>
++#ifdef CONFIG_AIRPLAY_2
++#include <plist/plist.h>
++#endif
++
++// Sends one JSON event. Never blocks; does nothing if nobody listens.
++void probe_event(const char *format, ...) __attribute__((format(printf, 1, 2)));
++
++// Latency to announce to the sender, in ms, read from the settings file each time.
++// 0: announce nothing, as the stock Shairport Sync does.
++unsigned int probe_announced_latency_ms(void);
++
++#ifdef CONFIG_AIRPLAY_2
++// Sends the plain values (numbers, booleans, strings) of a dictionary. Binary values (keys) are
++// always left out. If only is not NULL, just the keys it lists (NULL-terminated) are sent.
++void probe_plist_event(const char *type, int connection, plist_t dict, const char *const *only);
++#endif
+diff --git a/rtp.c b/rtp.c
+index 56bb974..0275cff 100644
+--- a/rtp.c
++++ b/rtp.c
+@@ -25,6 +25,7 @@
+  * OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include "probe.h"
+ #include "rtp.h"
+ #include "common.h"
+ #include "utilities/rtsp_message_utilities.h"
+@@ -1800,6 +1801,12 @@ void *rtp_ap2_control_receiver(void *arg) {
+                   net_source_latency +
+                   (int32_t)(config.audio_backend_latency_offset * conn->input_rate);
+ 
++              if (stream_specified_latency != conn->probe_sender_latency) {
++                conn->probe_sender_latency = stream_specified_latency;
++                probe_event("{\"ev\":\"sender_latency\",\"conn\":%d,\"frames\":%d,\"rate\":%u}",
++                            conn->connection_number, stream_specified_latency, conn->input_rate);
++              }
++
+               if (net_latency <= 0) {
+                 if (conn->latency_warning_issued == 0) {
+                   warn("The stream latency (%g seconds) is too short to accommodate an audio "
+@@ -1915,6 +1922,11 @@ void *rtp_realtime_audio_receiver(void *arg) {
+         if (1) {
+           int32_t seqno = decipher_player_put_packet(packet + 2, nread - 2, conn);
+           if (seqno >= 0) {
++            uint64_t probe_time;
++            if (frame_to_local_time(nctohl(packet + 4), &probe_time, conn) == 0)
++              probe_event("{\"ev\":\"packet\",\"conn\":%d,\"type\":96,\"lead\":%.3f}",
++                          conn->connection_number,
++                          (int64_t)(probe_time - get_absolute_time_in_ns()) * 1E-6);
+             if (last_seqno == -1) {
+               last_seqno = seqno;
+             } else {
+diff --git a/rtsp.c b/rtsp.c
+index b38a916..5cfca0a 100644
+--- a/rtsp.c
++++ b/rtsp.c
+@@ -53,6 +53,7 @@
+ 
+ #include <sys/ioctl.h>
+ 
++#include "probe.h"
+ #include "activity_monitor.h"
+ #include "utilities/network_utilities.h"
+ #include "utilities/rtsp_message_utilities.h"
+@@ -1055,7 +1056,12 @@ void handle_record_2(rtsp_conn_info *conn, __attribute((unused)) rtsp_message *r
+                      rtsp_message *resp) {
+   debug_conn(3, conn, "RECORD (AP2)");
+   debug_log_rtsp_message_conn(conn, 3, "RECORD (AP2) incoming message", req);
+-  msg_add_header(resp, "Audio-Latency", "0");
++  {
++    char probe_latency[32];
++    snprintf(probe_latency, sizeof(probe_latency), "%u",
++             probe_announced_latency_ms() * 441 / 10); // in frames at 44,100 fps
++    msg_add_header(resp, "Audio-Latency", probe_latency);
++  }
+ #ifdef CONFIG_MRP_RELAY
+   conn->ap2_record_received = 1; // the event thread waits for this before asking for a session
+ #endif
+@@ -1294,6 +1300,17 @@ plist_t generateInfoPlist(rtsp_conn_info *conn) {
+     plist_dict_set_item(response_plist, "volumeControlType",
+                         plist_new_uint(config.volumeControlType));
+     pthread_cleanup_pop(1); // release the principal_conn lock
++    unsigned int probe_latency = probe_announced_latency_ms();
++    if (probe_latency != 0) {
++      // no "type" and no "audioType", so that it goes for every kind of stream
++      plist_t latency_dict = plist_new_dict();
++      plist_dict_set_item(latency_dict, "inputLatencyMicros", plist_new_uint(0));
++      plist_dict_set_item(latency_dict, "outputLatencyMicros",
++                          plist_new_uint((uint64_t)probe_latency * 1000));
++      plist_t latency_array = plist_new_array();
++      plist_array_append_item(latency_array, latency_dict);
++      plist_dict_set_item(response_plist, "audioLatencies", latency_array);
++    }
+     // Create a dictionary of supported formats for the bufferStream
+     uint64_t bufferStreamFormats = 0L;
+     // bufferStreamFormats = 0xF7FE000E00000000; // don't know what these do (from the HPm)
+@@ -1635,11 +1652,13 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+         send_ssnc_metadata('pres', NULL, 0, 1); // resume -- contains cancellation points
+ #endif
+         conn->ap2_play_enabled = 1;
++        probe_event("{\"ev\":\"play\",\"conn\":%d}", conn->connection_number);
+       } else {
+         reset_ptp_anchor_info(conn);
+         ptp_send_control_message_string("P"); // signify play is "P"ausing
+         debug_conn(2, conn, "SETRATEANCHORI Pause playing.");
+         conn->ap2_play_enabled = 0;
++        probe_event("{\"ev\":\"pause\",\"conn\":%d}", conn->connection_number);
+ #ifdef CONFIG_METADATA
+         /* The TCP reader can remain asleep throughout a pause and resume. */
+         reset_input_bitrate(conn);
+@@ -2400,6 +2419,7 @@ void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
+ 
+ void handle_teardown_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
+                        rtsp_message *resp) {
++  probe_event("{\"ev\":\"teardown\",\"conn\":%d}", conn->connection_number);
+ 
+   debug_conn(4, conn, "TEARDOWN (AP2) %s Content-Length %d", req->path, req->contentlength);
+   debug_log_rtsp_message_conn(conn, 4, "TEARDOWN (AP2)", req);
+@@ -2685,6 +2705,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+             }
+   
+   #ifdef CONFIG_MRP_RELAY
++            {
++              static const char *const probe_keys[] = {
++                  "model", "osName", "osVersion", "osBuildVersion", "sourceVersion",
++                  "timingProtocol", "isMultiSelectAirPlay", "groupContainsGroupLeader", NULL};
++              probe_plist_event("sender", conn->connection_number, messagePlist, probe_keys);
++            }
+             // See if the sender says it supports relays. If it doesn't say so, or says it doesn't,
+             // the Relay flag (bit 11) will not be set when this connection gets the play lock.
+             conn->sender_supports_relay = 0;
+@@ -3168,6 +3194,13 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+           }
+     
+           plist_dict_set_item(stream0dict, "controlPort", plist_new_uint(conn->local_ap2_control_port));
++          unsigned int probe_latency = probe_announced_latency_ms();
++          if (probe_latency != 0)
++            plist_dict_set_item(stream0dict, "arrivalToRenderLatencyMs",
++                                plist_new_uint(probe_latency));
++          probe_event("{\"ev\":\"session\",\"conn\":%d,\"type\":%d,\"announced\":%u}",
++                      conn->connection_number, (int)conn->type, probe_latency);
++          probe_plist_event("stream", conn->connection_number, stream0, NULL);
+     
+           plist_array_append_item(streams_array, stream0dict);
+           plist_dict_set_item(setupResponsePlist, "streams", streams_array);

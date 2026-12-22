@@ -1,0 +1,51 @@
+# AirPlay router
+
+The goal: one AirPlay output for the house, which relays to several AirPlay 2 speakers in sync
+with each other **and** with the picture on the device that plays.
+
+This is **step 1**, a measurement. The container shows up as an AirPlay 2 speaker,
+"Maison (test)", that plays nothing and measures how far ahead of play time the audio arrives.
+A relay can only stay in sync with the source if this lead is longer than what the real speakers
+need (about 250 ms by cable, more over Wi-Fi).
+
+The page also sets the latency the speaker announces to the sender, to see whether Macs and
+iPhones then send their audio earlier.
+
+## Install on Unraid
+
+1. Get the template:
+
+   ```bash
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-airplay-router.xml https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router.xml
+   ```
+
+2. **Docker** tab → **Add Container** → template **airplay-router** → **Apply**.
+3. Web page: `http://<unraid-ip>:8090`.
+
+It needs `host` networking, and UDP ports 319 and 320 (AirPlay 2 clocks) must be free.
+
+## Measure
+
+1. Name the test on the page, e.g. `Mac, YouTube, Safari`.
+2. Choose "Maison (test)" as the only AirPlay output and play for a minute, with a few pauses.
+3. Deselect the speaker, then go on to the next app.
+4. Do the video tests again with an announced latency of 500, 1000 and 2000 ms.
+
+"Usable" lead is the lowest of the first packet after each start and the 1st percentile of all
+packets. 500 ms or more is good, 300 to 500 ms is tight.
+
+## How it works
+
+[Shairport Sync](https://github.com/mikebrady/shairport-sync) 5.9 and
+[nqptp](https://github.com/mikebrady/nqptp) receive the stream. A small patch
+([patches/](patches/)) sends each packet's lead time to `probe/app.py` over a Unix socket, and
+announces the chosen latency in the three places AirPlay has for it: `audioLatencies` in `/info`,
+`arrivalToRenderLatencyMs` in the stream SETUP answer, and `Audio-Latency` in the RECORD answer.
+Encryption keys are never logged.
+
+Tests: `python3 tests/test_probe.py` (no network). `tests/stream.sh` streams from OwnTone to the
+image on a private Docker network; the CI runs it before it publishes the image.
+
+## License
+
+[MIT](LICENSE). The patch applies to Shairport Sync, under its own license.

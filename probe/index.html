@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AirPlay router: lead time</title>
+<style>
+:root { color-scheme: light dark; --bg:#f5f5f7; --card:#fff; --text:#1d1d1f; --soft:#6e6e73; --line:#d2d2d7;
+  --good:#1a7f37; --tight:#9a6700; --bad:#cf222e; --accent:#0066cc; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111; --card:#1d1d1f; --text:#f5f5f7; --soft:#a1a1a6;
+  --line:#3a3a3c; --good:#3fb950; --tight:#d29922; --bad:#ff7b72; --accent:#4da3ff; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system,system-ui,sans-serif; }
+main { max-width:760px; margin:auto; padding:20px 16px 60px; }
+h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:0 0 10px; }
+p { margin:0 0 10px; } .soft { color:var(--soft); font-size:14px; }
+section { background:var(--card); border-radius:14px; padding:16px; margin-top:14px; }
+.big { font-size:46px; font-weight:600; font-variant-numeric:tabular-nums; line-height:1.1; }
+.good { color:var(--good); } .tight { color:var(--tight); } .bad { color:var(--bad); }
+label { display:block; font-weight:600; margin-bottom:6px; }
+input { width:100%; font:inherit; padding:10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:inherit; }
+.choices { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+button, .button { font:inherit; padding:9px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg);
+  color:inherit; cursor:pointer; text-decoration:none; display:inline-block; }
+button[aria-pressed=true] { background:var(--accent); border-color:var(--accent); color:#fff; }
+.session { border-top:1px solid var(--line); padding:10px 0; } .session:first-child { border:0; }
+.row { display:flex; justify-content:space-between; gap:12px; font-weight:600; }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:260px; overflow:auto; margin:10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1 data-t="title"></h1>
+  <p class="soft"><span data-t="intro"></span> <strong id="name"></strong> <span id="version"></span></p>
+  <section aria-live="off">
+    <h2 data-t="now"></h2>
+    <div class="big" id="lead">–</div>
+    <p id="verdict"></p>
+    <p class="soft" id="detail"></p>
+  </section>
+  <section>
+    <label for="label" data-t="label"></label>
+    <input id="label" maxlength="80" autocomplete="off" placeholder="Mac, YouTube, Safari">
+    <p class="soft" data-t="labelHelp"></p>
+  </section>
+  <section>
+    <h2 data-t="announced"></h2>
+    <div class="choices" id="choices"></div>
+    <p class="soft" data-t="announcedHelp"></p>
+  </section>
+  <section>
+    <h2 data-t="sessions"></h2>
+    <div id="sessions"></div>
+    <div class="choices" style="margin:12px 0 0">
+      <a class="button" href="/report.txt" target="_blank" data-t="report"></a>
+      <button id="clear" data-t="clear"></button>
+    </div>
+  </section>
+  <section><details><summary data-t="log"></summary><pre id="log"></pre></details></section>
+</main>
+<script>
+const T = {
+  en: { title:"How far ahead does the audio arrive?", intro:"This test speaker plays nothing. Choose it as the AirPlay output:",
+    now:"Current stream", idle:"No audio at the moment.", label:"What are you testing?",
+    labelHelp:"Fill this in before you select the speaker. The name goes to the next stream.",
+    announced:"Latency announced to the sender", none:"None",
+    announcedHelp:"After a change, deselect the speaker and select it again.",
+    sessions:"Measurements", empty:"None yet.", report:"Full report", clear:"Delete all", log:"Log",
+    confirm:"Delete all the measurements?", realtime:"real time", buffered:"buffered", median:"median", min:"min", starts:"on start",
+    wait:"Measuring…", good:"Enough lead for a relay in sync.", tight:"Tight: wired speakers only, probably.",
+    bad:"Not enough lead: the picture would be early.", says:"announced", offline:"The container doesn't answer." },
+  fr: { title:"Avec quelle avance le son arrive-t-il ?", intro:"Cette enceinte de test ne joue aucun son. Choisis-la comme sortie AirPlay :",
+    now:"Flux en cours", idle:"Pas de son pour le moment.", label:"Que testes-tu ?",
+    labelHelp:"À remplir avant de choisir l'enceinte. Le nom est donné au prochain flux.",
+    announced:"Latence annoncée à l'émetteur", none:"Aucune",
+    announcedHelp:"Après un changement, désélectionne l'enceinte puis choisis-la de nouveau.",
+    sessions:"Mesures", empty:"Aucune pour l'instant.", report:"Rapport complet", clear:"Tout effacer", log:"Journal",
+    confirm:"Effacer toutes les mesures ?", realtime:"temps réel", buffered:"tampon", median:"médiane", min:"min", starts:"au démarrage",
+    wait:"Mesure en cours…", good:"Assez d'avance pour un relais synchro.", tight:"Juste : sans doute seulement avec des enceintes câblées.",
+    bad:"Pas assez d'avance : l'image serait en avance sur le son.", says:"annoncé", offline:"Le conteneur ne répond pas." },
+};
+const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ = id => document.getElementById(id);
+document.documentElement.lang = lang;
+document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
+const ms = v => v == null ? "–" : v + " ms";
+
+async function post(path, body) {
+  const r = await fetch(path, { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body) });
+  if (r.ok) show(await r.json());
+}
+for (const v of [0, 300, 500, 1000, 2000]) {
+  const b = document.createElement("button");
+  b.textContent = v ? v + " ms" : t.none; b.dataset.v = v;
+  b.onclick = () => post("/api/settings", { announced:v });
+  $("choices").append(b);
+}
+$("label").onchange = () => post("/api/settings", { label:$("label").value });
+$("clear").onclick = () => confirm(t.confirm) && post("/api/clear", {});
+
+function line(s) {
+  const div = document.createElement("div"); div.className = "session";
+  const row = document.createElement("div"); row.className = "row";
+  const name = document.createElement("span"), value = document.createElement("span");
+  name.textContent = `#${s.number} ${s.label || s.sender.model || ""}`;
+  value.textContent = ms(s.usable); value.className = s.verdict;
+  row.append(name, value);
+  const info = document.createElement("div"); info.className = "soft";
+  info.textContent = [t[s.type] || s.type, s.sender.model, `${t.says} ${ms(s.announced)}`, `${t.median} ${ms(s.median)}`,
+    `${t.min} ${ms(s.minimum)}`, s.starts.length ? `${t.starts} ${s.starts.join(", ")}` : ""].filter(Boolean).join(" · ");
+  div.append(row, info);
+  return div;
+}
+function show(s) {
+  $("name").textContent = s.name; $("version").textContent = `(${s.version})`;
+  if (document.activeElement !== $("label")) $("label").value = s.label;
+  document.querySelectorAll("#choices button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v == s.announced));
+  const c = s.sessions.at(-1), live = c && s.now - c.last_packet < 3;
+  $("lead").textContent = live ? ms(c.last) : "–";
+  $("lead").className = "big " + (live ? c.verdict : "");
+  $("verdict").textContent = live ? t[c.verdict] : t.idle;
+  $("detail").textContent = live ? `${t[c.type] || c.type} · ${t.median} ${ms(c.median)} · ${t.min} ${ms(c.minimum)}` : "";
+  $("sessions").replaceChildren(...(s.sessions.length ? s.sessions.toReversed().map(line) : [t.empty]));
+  $("log").textContent = s.log.join("\n");
+}
+async function refresh() {
+  try { show(await (await fetch("/api/state")).json()); }
+  catch { $("verdict").textContent = t.offline; }
+  setTimeout(refresh, 1000);
+}
+refresh();
+</script>
+</body>
+</html>
