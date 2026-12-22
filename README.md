@@ -29,6 +29,8 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
    your router's DHCP range → **Apply**.
 3. The same with the template **airplay-router**, with another IP address. In **Sender address**, put
    the sender's IP address.
+   If you installed it before the relay existed, edit it and add a variable instead: key `SENDER`,
+   value the sender's IP address.
 4. Open the sender's page, `http://<sender-ip>:8091`, and tick the speakers.
 
 They need their own IP addresses: both use the ports of the AirPlay clock (UDP 319 and 320), and with
