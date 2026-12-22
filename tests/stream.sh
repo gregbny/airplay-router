@@ -4,7 +4,8 @@
 set -eu
 image=$1
 work=$(mktemp -d)
-chmod 777 "$work"
+mkdir "$work/media" "$work/cache"
+chmod -R 777 "$work"
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
@@ -16,7 +17,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 - "$work/tone.wav" <<'PY'
+python3 - "$work/media/tone.wav" <<'PY'
 import math, struct, sys, wave
 with wave.open(sys.argv[1], "wb") as f:
     f.setparams((2, 2, 44100, 0, "NONE", ""))
@@ -25,7 +26,7 @@ PY
 
 docker network create airplay-test >/dev/null
 docker run -d --name probe --network airplay-test --cap-add SYS_NICE -p 8090:8090 "$image" >/dev/null
-docker run -d --name owntone --network airplay-test -p 3689:3689 -v "$work:/srv/media" owntone/owntone:latest >/dev/null
+docker run -d --name owntone --network airplay-test -p 3689:3689 -v "$work/media:/srv/media" -v "$work/cache:/var/cache/owntone" owntone/owntone:latest >/dev/null
 
 python3 - <<'PY'
 import json, subprocess, time, urllib.request

@@ -221,7 +221,7 @@ class Probe:
                 if not isinstance(values["label"], str):
                     raise ValueError("label")
                 self.label = values["label"].strip()[:80]
-                if self.current and time.time() - self.current.started < 5:
+                if self.current and not self.current.label:  # named late
                     self.current.label = self.label
             self.save()
 

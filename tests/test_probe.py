@@ -65,6 +65,13 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual((again.announced, again.label, len(again.past)), (500, "Mac", 1))
         self.assertEqual((self.path / "latency_ms").read_text(), "500\n")
 
+    def test_label_names_the_next_stream(self):
+        self.stream([500.0])
+        self.probe.settings({"label": "A"})  # the first one had no name yet
+        self.probe.settings({"label": "B"})
+        self.stream([500.0])
+        self.assertEqual([s["label"] for s in self.probe.state()["sessions"]], ["A", "B"])
+
     def test_broken_file(self):
         (self.path / "sessions.json").write_text("{")
         self.assertEqual(app.Probe(self.path, self.path).past, [])
