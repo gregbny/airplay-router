@@ -88,6 +88,7 @@ class Wire:
         self.port = port
         self.lines = deque(maxlen=1500)
         self.flows = {}  # (address, port) of the sender -> [its first seq, ours, its next, ours]
+        self.audio = deque(maxlen=900)  # [second, sender, kB]: a buffered stream's audio is on TCP
 
     def frame(self, data, now):
         """Takes an Ethernet frame; keeps a line if it is of a control connection."""
@@ -100,7 +101,7 @@ class Wire:
         tcp = data[14 + ip :]
         source, target, seq, ack, offset, flags, window = struct.unpack("!HHLLBBH", tcp[:16])
         if self.port not in (source, target):
-            return
+            return self.other(data[26:30], data[30:34], source, target, flags, length - ip - (offset >> 4) * 4, now)
         ours = source == self.port  # sent by us
         address = data[30:34] if ours else data[26:30]
         key = address, target if ours else source
@@ -124,6 +125,29 @@ class Wire:
             f" {names or '-'} seq={start} len={size} ack={(ack - flow[not ours]) % 2**32}"
             f" win={window}{' AGAIN' if again else ''}"
         )
+
+    def other(self, source_address, target_address, source, target, flags, size, now):
+        """The sender's other connections (events, audio): when they open and close, and how much
+        audio comes each second. A sender that goes quiet may still be sending audio, or not."""
+        if {source, target} & {PORT, relay.RELAY_PORT}:
+            return
+        senders = {address for address, _ in self.flows}
+        ours = target_address in senders
+        if not ours and source_address not in senders:
+            return
+        address, port = (target_address, source) if ours else (source_address, target)
+        if flags & 7:  # SYN, FIN or RST
+            names = "".join(name for bit, name in ((2, "S"), (1, "F"), (4, "R")) if flags & bit)
+            clock = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d}"
+            self.lines.append(f"{clock} {socket.inet_ntoa(address)} {'<-' if ours else '->'} {names} our port {port}")
+        if size > 0 and not ours:
+            if not self.audio or self.audio[-1][:2] != [int(now), address]:
+                self.audio.append([int(now), address, 0])
+            self.audio[-1][2] += size / 1000
+
+    def audio_lines(self):
+        return [f"{time.strftime('%H:%M:%S', time.localtime(second))} {socket.inet_ntoa(address)} {size:.1f}"
+                for second, address, size in list(self.audio)]
 
     def listen(self, add_log):
         try:
@@ -316,7 +340,9 @@ class Probe:
         return (self.past + current)[-MAX_SESSIONS:]
 
     def event(self, event):
-        if self.forwarder and event["ev"] == "session":
+        if self.forwarder and event["ev"] == "sender":
+            self.forwarder.connected()
+        elif self.forwarder and event["ev"] == "session":
             self.forwarder.session()
         elif self.forwarder and event["ev"] == "volume":
             self.forwarder.set_volume(event["db"])
@@ -419,7 +445,8 @@ class Probe:
                 lines.append(f"   sender={json.dumps(s['sender'], ensure_ascii=False)}")
                 lines.append(f"   stream={json.dumps(s['stream'], ensure_ascii=False)}")
             return "\n".join([*lines, "", "--- log ---", *self.log,
-                              "", "--- control connections (-> from the sender) ---", *list(self.wire.lines), ""])
+                              "", "--- control connections (-> from the sender) ---", *list(self.wire.lines),
+                              "", "--- other data from the sender, in kB per second ---", *self.wire.audio_lines(), ""])
 
 
 def listen(probe, run_dir):

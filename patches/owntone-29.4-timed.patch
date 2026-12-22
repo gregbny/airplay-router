@@ -1,5 +1,5 @@
 diff --git a/src/input.c b/src/input.c
-index cf0fee0..63d1cd4 100644
+index cf0fee0e..63d1cd48 100644
 --- a/src/input.c
 +++ b/src/input.c
 @@ -42,6 +42,8 @@
@@ -22,7 +22,7 @@ index cf0fee0..63d1cd4 100644
      {
        buffer_full_cb();
 diff --git a/src/inputs/pipe.c b/src/inputs/pipe.c
-index 83a0300..b7b3e04 100644
+index 83a0300a..b7b3e04f 100644
 --- a/src/inputs/pipe.c
 +++ b/src/inputs/pipe.c
 @@ -98,6 +98,11 @@ struct pipe
@@ -173,8 +173,229 @@ index 83a0300..b7b3e04 100644
    .init = init,
    .deinit = deinit,
  };
+diff --git a/src/libairptp/airptp.h b/src/libairptp/airptp.h
+index 69c6ea5d..fe9b38d0 100644
+--- a/src/libairptp/airptp.h
++++ b/src/libairptp/airptp.h
+@@ -49,6 +49,11 @@ airptp_peer_add(uint32_t *peer_id, const char *addr, struct airptp_handle *hdl);
+ void
+ airptp_peer_remove(uint32_t peer_id, struct airptp_handle *hdl);
+ 
++// airplay-router: for how long (ms) the peer has been measuring our clock, -1
++// if it isn't
++int
++airptp_peer_probing_ms(uint32_t peer_id, struct airptp_handle *hdl);
++
+ // Frees ressources (incl. stops daemon if relevant)
+ void
+ airptp_end(struct airptp_handle *hdl);
+diff --git a/src/libairptp/src/airptp.c b/src/libairptp/src/airptp.c
+index 87313efd..4be3eeef 100644
+--- a/src/libairptp/src/airptp.c
++++ b/src/libairptp/src/airptp.c
+@@ -274,6 +274,15 @@ airptp_peer_remove(uint32_t peer_id, struct airptp_handle *hdl)
+   ptp_msg_peer_del_send(&peer, hdl, airptp_general_port);
+ }
+ 
++int
++airptp_peer_probing_ms(uint32_t peer_id, struct airptp_handle *hdl)
++{
++  if (!hdl || !hdl->is_daemon || hdl->state != AIRPTP_STATE_RUNNING)
++    return -1;
++
++  return daemon_peer_probing_ms(&hdl->daemon, peer_id);
++}
++
+ void
+ airptp_end(struct airptp_handle *hdl)
+ {
+diff --git a/src/libairptp/src/airptp_internal.h b/src/libairptp/src/airptp_internal.h
+index 80fa2ae5..c89b5493 100644
+--- a/src/libairptp/src/airptp_internal.h
++++ b/src/libairptp/src/airptp_internal.h
+@@ -81,6 +81,11 @@ struct airptp_peer
+   socklen_t naddr_len;
+   bool is_active;
+   uint64_t last_seen;
++
++  // airplay-router: when (ms) it began to measure our clock without a break,
++  // and last did, 0 if it never has
++  uint64_t probing_since;
++  uint64_t probed_at;
+ };
+ 
+ struct airptp_daemon
+@@ -115,6 +120,9 @@ struct airptp_daemon
+ 
+   struct airptp_peer peers[AIRPTP_MAX_PEERS];
+   int num_peers;
++
++  // airplay-router: when (ms) the last peer was added
++  uint64_t peer_added_at;
+ };
+ 
+ struct airptp_handle
+diff --git a/src/libairptp/src/daemon.c b/src/libairptp/src/daemon.c
+index 8ccc9925..30151d20 100644
+--- a/src/libairptp/src/daemon.c
++++ b/src/libairptp/src/daemon.c
+@@ -164,6 +164,56 @@ service_start(struct airptp_service *svc, event_callback_fn cb, struct airptp_da
+ 
+ /* ------------------------------ Peer handling ----------------------------- */
+ 
++// airplay-router: a speaker must have measured our clock for a while before it
++// gets audio. The player's thread asks for it, hence the lock.
++#define PROBING_BREAK_MS 3000
++// A speaker measures our clock after two announces that follow SETPEERS, so
++// don't leave it waiting for the next periodic one
++#define KICK_MS 3000
++static struct timeval kick_announce_tv = { .tv_sec = 0, .tv_usec = 250000 };
++static pthread_mutex_t peers_lck = PTHREAD_MUTEX_INITIALIZER;
++
++static uint64_t
++now_ms(void)
++{
++  struct timespec ts;
++
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static void
++peer_probed(struct airptp_peer *peer)
++{
++  uint64_t now = now_ms();
++
++  pthread_mutex_lock(&peers_lck);
++  if (peer->probed_at == 0 || now - peer->probed_at > PROBING_BREAK_MS)
++    peer->probing_since = now;
++  peer->probed_at = now;
++  pthread_mutex_unlock(&peers_lck);
++}
++
++int
++daemon_peer_probing_ms(struct airptp_daemon *daemon, uint32_t peer_id)
++{
++  struct airptp_peer *peer;
++  uint64_t now = now_ms();
++  int ret = -1;
++  int i;
++
++  pthread_mutex_lock(&peers_lck);
++  for (i = 0; i < daemon->num_peers; i++)
++    {
++      peer = &daemon->peers[i];
++      if (peer->id == peer_id && peer->probed_at > 0 && now - peer->probed_at <= PROBING_BREAK_MS)
++	ret = now - peer->probing_since;
++    }
++  pthread_mutex_unlock(&peers_lck);
++
++  return ret;
++}
++
+ static void
+ peer_clear(struct airptp_peer *peer)
+ {
+@@ -177,6 +227,7 @@ peers_prune(struct airptp_daemon *daemon)
+   int i;
+   int n_pruned;
+ 
++  pthread_mutex_lock(&peers_lck);
+   for (i = 0, n_pruned = 0; i < daemon->num_peers; i++)
+     {
+       peer = &daemon->peers[i];
+@@ -193,16 +244,19 @@ peers_prune(struct airptp_daemon *daemon)
+     }
+ 
+   daemon->num_peers -= n_pruned;
++  pthread_mutex_unlock(&peers_lck);
+ }
+ 
+ static void
+-peer_last_seen_update(struct airptp_daemon *daemon, union utils_net_sockaddr *peer_addr, socklen_t peer_addrlen)
++peer_last_seen_update(struct airptp_daemon *daemon, uint8_t msg_type, union utils_net_sockaddr *peer_addr, socklen_t peer_addrlen)
+ {
+   int i;
+ 
+   for (i = 0; i < daemon->num_peers; i++) {
+     if (utils_net_address_is_same(peer_addr, &daemon->peers[i].naddr)) {
+       daemon->peers[i].last_seen = time(NULL);
++      if (msg_type == PTP_MSGTYPE_DELAY_REQ || msg_type == PTP_MSGTYPE_PDELAY_REQ)
++	peer_probed(&daemon->peers[i]);
+       break;
+     }
+   }
+@@ -244,8 +298,11 @@ daemon_peer_add(struct airptp_daemon *daemon, struct airptp_peer *peer)
+ 
+   peer->last_seen = time(NULL);
+   peer->is_active = true;
++  pthread_mutex_lock(&peers_lck);
+   memcpy(&daemon->peers[daemon->num_peers], peer, sizeof(struct airptp_peer));
+   daemon->num_peers++;
++  pthread_mutex_unlock(&peers_lck);
++  daemon->peer_added_at = now_ms();
+ 
+   // Trigger announce and signaling immediately
+   event_active(daemon->send_announce_timer, 0, 0);
+@@ -268,6 +325,7 @@ daemon_peer_del(struct airptp_daemon *daemon, struct airptp_peer *peer)
+   bool found;
+   int i;
+ 
++  pthread_mutex_lock(&peers_lck);
+   for (i = 0, found = false; i < daemon->num_peers; i++)
+     {
+       peer = &daemon->peers[i];
+@@ -283,12 +341,15 @@ daemon_peer_del(struct airptp_daemon *daemon, struct airptp_peer *peer)
+ 	daemon->peers[i - 1] = *peer;
+     }
+ 
++  if (found)
++    daemon->num_peers--;
++  pthread_mutex_unlock(&peers_lck);
++
+   if (!found) {
+     airptp_logmsg("Can't remove PTP peer, not in our list");
+     return -1;
+   }
+ 
+-  daemon->num_peers--;
+   airptp_logmsg("Removed peer id %" PRIu32 ", num_peers %d", peer_id, daemon->num_peers);
+   return 0;
+ }
+@@ -306,7 +367,7 @@ send_announce_cb(int fd, short what, void *arg)
+ 
+   ptp_msg_announce_send(daemon);
+ 
+-  event_add(daemon->send_announce_timer, &daemon_send_announce_tv);
++  event_add(daemon->send_announce_timer, (now_ms() - daemon->peer_added_at < KICK_MS) ? &kick_announce_tv : &daemon_send_announce_tv);
+ }
+ 
+ static void
+@@ -356,7 +417,7 @@ incoming_cb(int fd, short what, void *arg)
+       return;
+     }
+ 
+-  peer_last_seen_update(daemon, &peer_addr, peer_addrlen);
++  peer_last_seen_update(daemon, req[0] & 0x0F, &peer_addr, peer_addrlen);
+ 
+   ptp_msg_handle(daemon, req, len, &peer_addr, peer_addrlen);
+ }
+diff --git a/src/libairptp/src/daemon.h b/src/libairptp/src/daemon.h
+index 1725b841..e167137e 100644
+--- a/src/libairptp/src/daemon.h
++++ b/src/libairptp/src/daemon.h
+@@ -4,6 +4,9 @@
+ int
+ daemon_peer_add(struct airptp_daemon *daemon, struct airptp_peer *peer);
+ 
++int
++daemon_peer_probing_ms(struct airptp_daemon *daemon, uint32_t peer_id);
++
+ int
+ daemon_peer_del(struct airptp_daemon *daemon, struct airptp_peer *peer);
+ 
 diff --git a/src/libairptp/src/ptp_msg_handle.c b/src/libairptp/src/ptp_msg_handle.c
-index 5d39d00..65997bb 100644
+index 5d39d000..65997bb6 100644
 --- a/src/libairptp/src/ptp_msg_handle.c
 +++ b/src/libairptp/src/ptp_msg_handle.c
 @@ -884,14 +884,13 @@ peers_msg_send(struct airptp_daemon *daemon, void *msg, size_t msg_len, struct a
@@ -195,8 +416,107 @@ index 5d39d00..65997bb 100644
  
      // Copy because we don't want to modify list elements
      memcpy(&naddr, &peer->naddr, peer->naddr_len);
+diff --git a/src/outputs/airplay.c b/src/outputs/airplay.c
+index 4c4b6b57..0afc127c 100644
+--- a/src/outputs/airplay.c
++++ b/src/outputs/airplay.c
+@@ -314,6 +314,10 @@ struct airplay_session
+ 
+   uint32_t ptpd_slave_id;
+ 
++  // airplay-router: see session_clock_check()
++  bool clock_ready;
++  uint64_t clock_wait_since; // ms, 0 if not waiting yet
++
+   // MediaRemote now playing info, owned by the session so it outlives the
+   // output_metadata it was made from. mrp_next waits while mrp is being sent.
+   struct airplay_mrp_nowplaying *mrp;
+@@ -2628,6 +2632,46 @@ packets_resend(struct airplay_session *session, uint16_t seqnum, int len)
+       session->devname, seqnum, len, rtp_session->seqnum, rtp_session->pktbuf_len);
+ }
+ 
++// airplay-router: many speakers (WiiM, Sonos) set their position once, with what
++// they know of our clock when the audio starts, and keep that error until the
++// end: an echo. So a speaker that just connected gets nothing before it has
++// measured our clock for long enough. Shairport Sync never measures it, it only
++// listens: it starts after the wait.
++#define CLOCK_PROBING_MS 1500
++#define CLOCK_WAIT_MS 3000
++
++static void
++session_clock_check(struct airplay_session *session)
++{
++  struct timespec ts;
++  uint64_t now;
++  int probing;
++
++  if (session->clock_ready || session->state != AIRPLAY_STATE_CONNECTED)
++    return;
++
++  if (!session->master_session->use_ptp)
++    {
++      session->clock_ready = true;
++      return;
++    }
++
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  now = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++  if (session->clock_wait_since == 0)
++    session->clock_wait_since = now;
++
++  probing = ptpd_slave_probing_ms(session->ptpd_slave_id);
++  if (probing >= CLOCK_PROBING_MS)
++    DPRINTF(E_INFO, L_AIRPLAY, "Clock of '%s' ready %d ms after connecting\n", session->devname, (int)(now - session->clock_wait_since));
++  else if (probing < 0 && now - session->clock_wait_since >= CLOCK_WAIT_MS)
++    DPRINTF(E_INFO, L_AIRPLAY, "Clock of '%s' unknown, it doesn't measure ours: starting anyway\n", session->devname);
++  else
++    return;
++
++  session->clock_ready = true;
++}
++
+ static int
+ packets_send(struct airplay_master_session *ams)
+ {
+@@ -2649,7 +2693,7 @@ packets_send(struct airplay_master_session *ams)
+ 	continue;
+ 
+       // Device just joined
+-      if (session->state == AIRPLAY_STATE_CONNECTED)
++      if (session->state == AIRPLAY_STATE_CONNECTED && session->clock_ready)
+ 	{
+ 	  pkt->header[1] |= RTP_MARKER_BIT; // Set marker bit, value becomes 0xe0
+ 	  packet_send(session, pkt);
+@@ -2731,7 +2775,7 @@ packets_sync_send(struct airplay_master_session *ams)
+       cur_stamp.pos -= session->offset_samples;
+ 
+       // A device has joined and should get an init sync packet
+-      if (session->state == AIRPLAY_STATE_CONNECTED)
++      if (session->state == AIRPLAY_STATE_CONNECTED && session->clock_ready)
+ 	{
+ 	  sync_pkt = rtp_sync_packet_next(ams->rtp_session, cur_stamp, 0x90);
+ 	  control_packet_send(session, sync_pkt);
+@@ -4835,6 +4879,9 @@ airplay_write(struct output_buffer *obuf)
+   struct airplay_session *session;
+   int i;
+ 
++  for (session = airplay_sessions; session; session = session->next)
++    session_clock_check(session);
++
+   for (ams = airplay_master_sessions; ams; ams = ams->next)
+     {
+       for (i = 0; obuf->data[i].buffer; i++)
+@@ -4868,7 +4915,7 @@ airplay_write(struct output_buffer *obuf)
+   // initialization sync and rtp packets via packets_sync_send and packets_send)
+   for (session = airplay_sessions; session; session = session->next)
+     {
+-      if (session->state != AIRPLAY_STATE_CONNECTED)
++      if (session->state != AIRPLAY_STATE_CONNECTED || !session->clock_ready)
+ 	continue;
+ 
+       // Start sending progress to keep ATV's alive
 diff --git a/src/player.c b/src/player.c
-index 134a43b..d42e3af 100644
+index 134a43ba..d42e3afe 100644
 --- a/src/player.c
 +++ b/src/player.c
 @@ -262,6 +262,12 @@ struct player_session
@@ -338,3 +658,36 @@ index 134a43b..d42e3af 100644
    commands_exec_end(cmdbase, 0);
  }
  
+diff --git a/src/ptpd.c b/src/ptpd.c
+index f471958e..2353f3f3 100644
+--- a/src/ptpd.c
++++ b/src/ptpd.c
+@@ -78,6 +78,12 @@ ptpd_slave_remove(uint32_t slave_id)
+   airptp_peer_remove(slave_id, ptpd_hdl);
+ }
+ 
++int
++ptpd_slave_probing_ms(uint32_t slave_id)
++{
++  return airptp_peer_probing_ms(slave_id, ptpd_hdl);
++}
++
+ // Thread: main (root priviliges may be required for binding)
+ int
+ ptpd_find_or_bind(void)
+diff --git a/src/ptpd.h b/src/ptpd.h
+index 9f9aa062..b3c31de5 100644
+--- a/src/ptpd.h
++++ b/src/ptpd.h
+@@ -10,6 +10,11 @@ ptpd_slave_add(uint32_t *slave_id, const char *addr);
+ void
+ ptpd_slave_remove(uint32_t slave_id);
+ 
++// airplay-router: for how long (ms) the slave has been measuring our clock, -1
++// if it isn't
++int
++ptpd_slave_probing_ms(uint32_t slave_id);
++
+ // Looks for a shared airptpd daemon. If not found, binds priviliged ports 319
+ // and 320, so must be called before the server drops priviliges.
+ int

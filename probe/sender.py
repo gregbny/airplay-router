@@ -72,6 +72,10 @@ class Sender:
         ]
 
     def control(self, values):
+        if values.get("connected") and self.volume is not None:
+            if not self.receiver.head:
+                self.apply_volume(everyone=True)  # the last one known: the new one comes with the stream
+            self.receiver.begin()
         if values.get("session"):
             self.new_session = True
         if "volume" in values:

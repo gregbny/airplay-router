@@ -141,6 +141,16 @@ class SenderTest(unittest.TestCase):
         self.assertEqual(self.puts, [("1", {"volume": 20}), ("2", {"volume": 20}), ("1", {"volume": 30})])
         self.assertEqual(json.loads((self.path / "sender.json").read_text()), {"fixed": ["2"]})
 
+    def test_speakers_get_ready_as_soon_as_a_sender_connects(self):
+        begun = []
+        self.sender.receiver.begin = lambda: begun.append(len(self.puts))
+        self.sender.control({"connected": True})  # no volume known yet: they could be too loud
+        self.assertEqual((begun, self.puts), ([], []))
+        self.sender.control({"session": True})
+        self.sender.control({"volume": 20})
+        self.sender.control({"connected": True})
+        self.assertEqual(begun, [2, 4])  # after the volume of both speakers
+
     def test_unknown_speaker(self):
         with self.assertRaises(ValueError):
             self.sender.change({"id": "3", "selected": True})

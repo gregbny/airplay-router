@@ -119,6 +119,12 @@ class ProbeTest(unittest.TestCase):
         self.assertTrue(lines[3].endswith("AGAIN") and not lines[2].endswith("AGAIN"))
         self.assertIn("<- - seq=1 len=0 ack=3", lines[4])
         self.assertNotIn("secret", "".join(lines))
+        frame(False, 2, 1, 0, 0, port=41000)  # the sender's audio connection
+        for _ in range(3):
+            frame(False, 24, 2, 0, 6, port=41000)
+        self.assertIn("10.0.0.1 -> S our port 41000", wire.lines[-1])
+        self.assertEqual([line.split()[1:] for line in wire.audio_lines()], [["10.0.0.1", "0.0"]])
+        self.assertAlmostEqual(wire.audio[0][2], 0.018)
 
     def test_a_pause_is_not_a_hole_nor_a_cut(self):
         self.stream([])

@@ -176,6 +176,10 @@ class Forwarder:
         self.volume = percent(db)
         self.send(control_record(volume=self.volume))
 
+    def connected(self):
+        """A sender is there: its stream comes a second or two later, the speakers can get ready."""
+        self.send(control_record(connected=True))
+
     def session(self):
         self.send(control_record(session=True))
 
@@ -302,8 +306,8 @@ class Receiver:
     def begin(self):
         """Silence before the first audio, so that the speakers have the time to connect."""
         with self.lock:
+            self.idle_at = max(self.idle_at, time.monotonic() + self.START_SECONDS)
             if not self.head:
-                self.idle_at = time.monotonic() + self.START_SECONDS
                 self.write(time.monotonic_ns() + self.buffer_ns + 200_000_000, bytes(RATE // 10 * FRAME))
 
     def write(self, play_time, audio):
