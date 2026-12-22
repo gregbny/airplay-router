@@ -196,7 +196,7 @@ index 5d39d00..65997bb 100644
      // Copy because we don't want to modify list elements
      memcpy(&naddr, &peer->naddr, peer->naddr_len);
 diff --git a/src/player.c b/src/player.c
-index fe74a6d..0de3fc6 100644
+index 134a43b..d42e3af 100644
 --- a/src/player.c
 +++ b/src/player.c
 @@ -262,6 +262,12 @@ struct player_session

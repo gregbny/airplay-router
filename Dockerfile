@@ -20,7 +20,7 @@ RUN apk add --no-cache autoconf automake avahi-dev bison confuse-dev curl-dev ff
 COPY patches/owntone-29.4-timed.patch /patches/
 # Pinned to a commit: OwnTone 29.4
 RUN git init -q /owntone && cd /owntone \
-    && git fetch -q --depth 1 https://github.com/owntone/owntone-server e2a39152ab09194c811ca704699ac2032d0a3612 \
+    && git fetch -q --depth 1 https://github.com/owntone/owntone-server 9ff14f74ca06455b277978fcc412fdb1c282a6b4 \
     && git checkout -q FETCH_HEAD && git apply /patches/owntone-29.4-timed.patch \
     && autoreconf -fi -I /usr/share/gettext/m4 \
     && ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --enable-silent-rules \
