@@ -108,6 +108,29 @@ class RelayTest(unittest.TestCase):
                 receiver.audio(due, bytes(17640))
             self.assertLess(time.monotonic() - began, 0.5)
 
+    def test_a_pause_drops_what_was_sent_before_it(self):
+        forwarder, sent = relay.Forwarder("nowhere", print), []
+        forwarder.send = lambda record: sent.append(relay.RECORD.unpack(record[: relay.RECORD.size])[2])
+        chunk = bytes(relay.CHUNK_FRAMES * relay.FRAME)
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        threading.Thread(target=forwarder.loop, args=(reader,), daemon=True).start()
+
+        def play(seconds):
+            before, due = forwarder.chunks, time.monotonic_ns() + int(seconds * 1e9)
+            os.write(writer, block(relay.TIMED, due - relay.raw_to_monotonic(), chunk))
+            while forwarder.chunks == before:
+                time.sleep(0.01)
+            time.sleep(0.01)
+            return len(sent)
+
+        self.assertEqual(play(1.3), 1)
+        forwarder.paused(True)
+        self.assertEqual((play(1.4), play(1.8)), (1, 1))
+        self.assertEqual(play(2.2), 2)  # a wrong pause is short
+        forwarder.paused(False)
+        self.assertEqual(play(1.5), 3)
+
     def test_garbage_is_refused(self):
         receiver = relay.Receiver("/nowhere", 1000, print, print)
         with self.assertRaises(ValueError):

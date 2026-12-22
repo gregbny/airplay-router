@@ -142,6 +142,22 @@ class ProbeTest(unittest.TestCase):
         session = self.probe.state()["sessions"][-1]
         self.assertEqual((session["packets"], session["ignored"], session["minimum"]), (1, 2, 500))
 
+    def test_playback_state_of_a_realtime_stream(self):
+        class Forwarder:
+            calls = []
+            paused = calls.append
+
+            def session(self):
+                pass
+
+        self.probe.forwarder = Forwarder()
+        self.stream([2000.0])
+        for kind, connection, state in (("command", 1, 2), ("command", 1, 1), ("command", 1, -1), ("command", 2, 2)):
+            self.probe.event({"ev": kind, "conn": connection, "type": "", "state": state})
+        self.stream([2000.0], kind=103)  # it has its own order to pause
+        self.probe.event({"ev": "command", "conn": 1, "type": "", "state": 2})
+        self.assertEqual(Forwarder.calls, [True, False])
+
     def test_sender_details_and_latency(self):
         self.probe.event({"ev": "sender", "conn": 1, "values": {"model": "Mac"}})
         self.stream([500.0])

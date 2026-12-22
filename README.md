@@ -14,8 +14,8 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
 
 - a start loses the first 2 to 4 seconds of the audio, while the speakers connect and measure the
   sender's clock: a WiiM that starts sooner may be late until the end, which is heard as an echo;
-- a pause is heard about 1.3 s late, more if the app doesn't announce it (2 s for an iPhone's
-  realtime stream), and keeps the speakers in use for up to 10 minutes: they get
+- a pause is heard about 1.3 s late, 2 s for a realtime stream whose sender doesn't tell its
+  playback state, and keeps the speakers in use for up to 10 minutes: they get
   silence, because emptying them makes some HomePods drop the connection;
 - titles, artwork and the speakers' own play/pause buttons are not relayed;
 - stereo, 44.1 kHz, 16 bits.

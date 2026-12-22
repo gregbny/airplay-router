@@ -142,6 +142,8 @@ def control_record(**values):
 class Forwarder:
     """Receiver side: from the blockaudio pipe to the sender's container."""
 
+    REALTIME_LEAD_NS = 2_000_000_000
+
     def __init__(self, address, log):
         self.address = address
         self.log = log
@@ -151,6 +153,7 @@ class Forwarder:
         self.volume = None
         self.failed = False
         self.chunks = 0
+        self.quiet_until = 0  # play time: the audio due before it is dropped, the sender's container fills in
 
     def start(self, pipe):
         if not os.path.exists(pipe):
@@ -170,7 +173,13 @@ class Forwarder:
                 if flags & TIMED and audio:
                     for start, chunk in chunker.add(play_time + raw_to_monotonic(), audio):
                         self.chunks += 1
-                        self.send(audio_record(start, chunk))
+                        if start >= self.quiet_until:
+                            self.send(audio_record(start, chunk))
+
+    def paused(self, paused):
+        """A realtime stream goes on during a pause, with silence. What it sent before the
+        pause is up to 2 s ahead: drop it. Later audio plays, so a wrong pause is short."""
+        self.quiet_until = time.monotonic_ns() + self.REALTIME_LEAD_NS if paused else 0
 
     def set_volume(self, db):
         self.volume = percent(db)
@@ -181,6 +190,7 @@ class Forwarder:
         self.send(control_record(connected=True))
 
     def session(self):
+        self.quiet_until = 0
         self.send(control_record(session=True))
 
     def send(self, record):

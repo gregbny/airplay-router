@@ -348,6 +348,8 @@ class Probe:
             self.forwarder.set_volume(event["db"])
         with self.lock:
             kind, connection = event["ev"], event["conn"]
+            if kind == "command" and event["state"] in (1, 2, 3):
+                self.playback_state(connection, event["state"])
             if kind == "packet":
                 if self.current and self.current.connection == connection:
                     now = self.clock()
@@ -388,6 +390,12 @@ class Probe:
                     self.current.end()
                     self.save()
             self.add_log("event", json.dumps(event, ensure_ascii=False))
+
+    def playback_state(self, connection, state):
+        """1 playing, 2 paused, 3 stopped. A buffered stream has its own order to pause."""
+        c = self.current
+        if self.forwarder and c and c.connection == connection and c.type == 96:
+            self.forwarder.paused(state != 1)
 
     def settings(self, values):
         with self.lock:

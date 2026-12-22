@@ -6,7 +6,7 @@
 set -eu
 image=$1
 work=$(mktemp -d)
-mkdir "$work/media" "$work/cache"
+mkdir "$work/media"
 chmod -R 777 "$work"
 cleanup() {
   status=$?
@@ -40,7 +40,9 @@ docker run -d --name direct --network airplay-test --cap-add SYS_NICE -e NAME=Di
 # like the HomePod that answered 500 to a pause: the relay must reconnect it, and go on with the others
 docker run -d --name refusing --network airplay-test --cap-add SYS_NICE -e NAME=Refusing -e PROBE_REFUSE_FLUSH=1 "$image" >/dev/null
 docker cp tests/onsets.py room:/onsets.py; docker cp tests/onsets.py direct:/onsets.py; docker cp tests/onsets.py refusing:/onsets.py
-docker run -d --name owntone --network airplay-test -p 3689:3689 -v "$work/media:/srv/media" -v "$work/cache:/var/cache/owntone" owntone/owntone:latest >/dev/null
+# the source: the image's own OwnTone, which tells its playback state as an iPhone does, unlike the 29.4 release
+docker run -d --name owntone --network airplay-test --cap-add SYS_NICE -p 3689:3689 -v "$work/media:/run/relay" -e ROLE=sender -e NAME=Source \
+  --entrypoint sh "$image" -c 'sed -i -e "s/^BUFFER_MS = .*/BUFFER_MS = 2250/" -e "s/{{ .localhost. }}/{{ \"any\" }}/" /app/sender.py && exec tini -- python3 /app/app.py' >/dev/null
 
 python3 - <<'PY'
 import json, os, subprocess, time, urllib.request
@@ -132,7 +134,9 @@ def compare(what, seconds):
     assert direct["onsets"], "the source is silent"
     print("  direct bursts in s:", [round((o - direct["onsets"][0]) / 1000, 3) for o in direct["onsets"]])
     print(f"{what}: blocks direct={direct['blocks']}, clocks apart by {direct['ppm']} ppm", flush=True)
-    results = [[round(r - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in one["onsets"]] for one in relayed]
+    # "Direct" may connect after the first burst: that one, 3 s before its first, can't be compared
+    results = [[round(r - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in one["onsets"]
+                if r > direct["onsets"][0] - 1500] for one in relayed]
     for name, one, errors in zip(names[1:], relayed, results):
         print(f"  {name}: blocks={one['blocks']}, relay error in ms: {errors}", flush=True)
     for name, errors in zip(names[1:], results):
@@ -159,6 +163,10 @@ ask(OWNTONE + "/api/player/pause", "PUT")
 time.sleep(4)
 ask(OWNTONE + "/api/player/play", "PUT")
 compare("after a pause", 14)
+with urllib.request.urlopen(PROBE + "/report.txt", timeout=5) as response:
+    states = [l for l in response.read().decode().splitlines() if '"ev": "command"' in l]
+print("\n".join(states), flush=True)
+assert any('"state": 2' in l for l in states) and any('"state": 1' in l for l in states), "the pause was not told"
 ask(OWNTONE + "/api/player/seek?position_ms=60000", "PUT")
 compare("after a jump", 14)
 assert "was negative" not in sender_log() and "restarting" not in sender_log(), "a pause must not reach the speakers"
