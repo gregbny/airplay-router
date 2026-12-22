@@ -14,7 +14,7 @@ RUN git init -q /shairport-sync && cd /shairport-sync \
     && make -j"$(nproc)"
 
 FROM alpine:3.23 AS owntone
-RUN apk add --no-cache alsa-lib-dev autoconf automake avahi-dev bison confuse-dev curl-dev ffmpeg-dev flex \
+RUN apk add --no-cache autoconf automake avahi-dev bison confuse-dev curl-dev ffmpeg-dev flex \
     g++ gawk gettext-dev git gperf json-c-dev libevent-dev libgcrypt-dev libplist-dev libsodium-dev \
     libtool libunistring-dev libxml2-dev linux-headers make protobuf-c-dev sqlite-dev zlib-dev
 COPY patches/owntone-29.4-timed.patch /patches/
@@ -25,14 +25,15 @@ RUN git init -q /owntone && cd /owntone \
     && autoreconf -fi -I /usr/share/gettext/m4 \
     && ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --enable-silent-rules \
        --disable-webinterface --disable-spotify --disable-lastfm --disable-mpd --without-libwebsockets \
-       --without-pulseaudio --without-pipewire --disable-install_systemd --disable-install_user --disable-install_conf_file \
-    && make -j"$(nproc)" && make DESTDIR=/out install && rm -rf /out/etc /out/var /out/usr/share
+       --without-alsa --without-pulseaudio --without-pipewire --disable-install_systemd --disable-install_user --disable-install_conf_file \
+    && make -j"$(nproc)" && make DESTDIR=/out install && rm -rf /out/etc /out/var /out/usr/share \
+    && mkdir -p /out/usr/share/owntone/htdocs  # OwnTone doesn't start without it
 
 FROM alpine:3.23
 RUN apk add --no-cache avahi dbus ffmpeg-libavcodec ffmpeg-libavformat ffmpeg-libavutil \
     ffmpeg-libswresample glib libconfig libgcrypt libplist libsodium libcrypto3 libuuid popt \
     python3 tini tzdata \
-    alsa-lib confuse ffmpeg-libavfilter ffmpeg-libswscale json-c libcurl libevent libunistring libxml2 \
+    confuse ffmpeg-libavfilter ffmpeg-libswscale json-c libcurl libevent libunistring libxml2 \
     protobuf-c sqlite-libs zlib \
     && rm -f /etc/avahi/services/*.service && mkdir -p /run/dbus
 COPY --from=build /nqptp/nqptp /shairport-sync/shairport-sync /usr/local/bin/

@@ -3,29 +3,40 @@
 The goal: one AirPlay output for the house, which relays to several AirPlay 2 speakers in sync
 with each other **and** with the picture on the device that plays.
 
-This is **step 1**, a measurement. The container shows up as an AirPlay 2 speaker,
-"Maison (test)", that plays nothing and measures how far ahead of play time the audio arrives.
-A relay can only stay in sync with the source if this lead is longer than what the real speakers
-need (about 250 ms by cable, more over Wi-Fi).
+It is made of two containers from the same image, on the same server, each with its own IP address:
 
-The page also sets the latency the speaker announces to the sender, to see whether Macs and
-iPhones then send their audio earlier.
+- **airplay-router**: a virtual AirPlay 2 speaker, "Maison (test)". It also measures how far ahead of
+  play time the audio arrives. Without a sender it plays nothing and only measures.
+- **airplay-router-sender**: plays that audio on the real speakers chosen on its page.
+
+The relay is a first version. It works on any stream whose audio arrives more than 1.3 s before its
+play time, which was the case of the iPhone and Mac streams measured so far. Known limits:
+
+- a start loses the first moments of the audio, while the speakers connect;
+- titles, artwork and the speakers' own play/pause buttons are not relayed;
+- stereo, 44.1 kHz, 16 bits.
 
 ## Install on Unraid
 
-1. Get the template:
+1. Get the templates:
 
    ```bash
-   wget -O /boot/config/plugins/dockerMan/templates-user/my-airplay-router.xml https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router.xml
+   wget -P /boot/config/plugins/dockerMan/templates-user https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router.xml https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router-sender.xml
    ```
 
-2. **Docker** tab → **Add Container** → template **airplay-router**.
-3. Network type **Custom: br0** (your LAN's name may differ), with a **fixed IP address** that is
-   free and outside your router's DHCP range → **Apply**.
-4. Web page: `http://<that-ip>:8091`.
+2. **Docker** tab → **Add Container** → template **airplay-router-sender**. Network type
+   **Custom: br0** (your LAN's name may differ), with a **fixed IP address** that is free and outside
+   your router's DHCP range → **Apply**.
+3. The same with the template **airplay-router**, with another IP address. In **Sender address**, put
+   the sender's IP address.
+4. Open the sender's page, `http://<sender-ip>:8091`, and tick the speakers.
 
-It needs its own IP address. With `host` networking its mDNS service competes with Unraid's for
-the server's address, and the speaker never appears.
+They need their own IP addresses: both use the ports of the AirPlay clock (UDP 319 and 320), and with
+`host` networking their mDNS service competes with Unraid's, so the speaker never appears.
+
+Speakers follow the volume of the device that plays. Untick that for a speaker that something else
+drives, such as a WiiM with [wiim-volsync](https://github.com/gregbny/wiim-volsync): it then gets the
+volume once, when the stream starts.
 
 ## Measure
 
@@ -53,9 +64,16 @@ announces the chosen latency in the three places AirPlay has for it: `audioLaten
 `arrivalToRenderLatencyMs` in the stream SETUP answer, and `Audio-Latency` in the RECORD answer.
 Encryption keys are never logged.
 
-Tests: `python3 tests/test_probe.py` (no network). `tests/stream.sh` streams from OwnTone to the
-image on a private Docker network; the CI runs it before it publishes the image.
+For the relay, Shairport Sync gives each block of audio with the time it must be heard
+(`blockaudio`). `probe/relay.py` sends them, 1.3 s early, to the other container, where a patched
+[OwnTone](https://github.com/owntone/owntone-server) 29.4 plays them. The patch lets a pipe carry
+those times, which OwnTone then uses instead of its own clock: the delay of the relay cancels out.
+
+Tests: `python3 tests/test_probe.py` and `python3 tests/test_relay.py` (no network). `tests/stream.sh`
+streams from OwnTone to the image on a private Docker network, and compares the play times of a
+speaker behind the relay with those of a speaker that gets the same stream directly: the CI refuses
+to publish the image if they differ by 5 ms or more.
 
 ## License
 
-[MIT](LICENSE). The patch applies to Shairport Sync, under its own license.
+[MIT](LICENSE). The patches apply to Shairport Sync and OwnTone, under their own licenses (OwnTone: GPL 2 or later).
