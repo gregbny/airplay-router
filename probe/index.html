@@ -66,7 +66,7 @@ const T = {
     announced:"Latency announced to the sender", none:"None",
     announcedHelp:"After a change, deselect the speaker and select it again.",
     sessions:"Measurements", empty:"None yet.", report:"Full report", clear:"Delete all", log:"Log",
-    confirm:"Delete all the measurements?", realtime:"real time", buffered:"buffered", median:"median", min:"min", starts:"on start",
+    confirm:"Delete all the measurements?", realtime:"real time", buffered:"buffered", median:"median", min:"min", starts:"first packet", ready:"enough lead after", never:"never",
     wait:"Measuring…", good:"Enough lead for a relay in sync.", tight:"Tight: wired speakers only, probably.",
     bad:"Not enough lead: the picture would be early.", says:"announced", offline:"The container doesn't answer." },
   fr: { title:"Avec quelle avance le son arrive-t-il ?", intro:"Cette enceinte de test ne joue aucun son. Choisis-la comme sortie AirPlay :",
@@ -75,7 +75,7 @@ const T = {
     announced:"Latence annoncée à l'émetteur", none:"Aucune",
     announcedHelp:"Après un changement, désélectionne l'enceinte puis choisis-la de nouveau.",
     sessions:"Mesures", empty:"Aucune pour l'instant.", report:"Rapport complet", clear:"Tout effacer", log:"Journal",
-    confirm:"Effacer toutes les mesures ?", realtime:"temps réel", buffered:"tampon", median:"médiane", min:"min", starts:"au démarrage",
+    confirm:"Effacer toutes les mesures ?", realtime:"temps réel", buffered:"tampon", median:"médiane", min:"min", starts:"premier paquet", ready:"avance suffisante après", never:"jamais",
     wait:"Mesure en cours…", good:"Assez d'avance pour un relais synchro.", tight:"Juste : sans doute seulement avec des enceintes câblées.",
     bad:"Pas assez d'avance : l'image serait en avance sur le son.", says:"annoncé", offline:"Le conteneur ne répond pas." },
 };
@@ -106,7 +106,8 @@ function line(s) {
   row.append(name, value);
   const info = document.createElement("div"); info.className = "soft";
   info.textContent = [t[s.type] || s.type, s.sender.model, `${t.says} ${ms(s.announced)}`, `${t.median} ${ms(s.median)}`,
-    `${t.min} ${ms(s.minimum)}`, s.starts.length ? `${t.starts} ${s.starts.join(", ")}` : ""].filter(Boolean).join(" · ");
+    `${t.min} ${ms(s.minimum)}`, s.starts.length ? `${t.starts} ${s.starts.join(", ")} ms` : "",
+    s.ready?.length ? `${t.ready} ${s.ready.map(r => r == null ? t.never : r).join(", ")} ms` : ""].filter(Boolean).join(" · ");
   div.append(row, info);
   return div;
 }

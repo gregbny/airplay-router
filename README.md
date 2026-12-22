@@ -34,8 +34,9 @@ the server's address, and the speaker never appears.
 3. Deselect the speaker, then go on to the next app.
 4. Do the video tests again with an announced latency of 500, 1000 and 2000 ms.
 
-"Usable" lead is the lowest of the first packet after each start and the 1st percentile of all
-packets. 500 ms or more is good, 300 to 500 ms is tight.
+"Usable" lead is the 1st percentile of the packets once the stream has started. Buffered streams
+start at once and build up their lead while playing, so each start is measured apart: the lead of
+its first packet, and the time until the lead reaches 500 ms. 500 ms or more is good, 300 to 500 ms is tight.
 
 ## How it works
 

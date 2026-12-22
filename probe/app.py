@@ -31,6 +31,7 @@ MAX_ANNOUNCED_MS = 5000
 # Lead the relay needs: about 250 ms for a wired sender, plus room for Wi-Fi speakers.
 GOOD_MS = 500
 TIGHT_MS = 300
+START_SECONDS = 2  # a start that has not built up its lead by then never will
 
 # Avahi claims the reverse name of its address for itself alone, so two of them (the host's and
 # ours) can't share one IP address: ours would change its name for ever and never announce.
@@ -83,36 +84,47 @@ class Session:
         self.sender_latency = None  # ms, as stated by a realtime sender
         self.histogram = {}
         self.starts = []  # lead of the first packet after each start of play
+        self.ready = []  # ms from there to the first packet with a good lead, None if never
         self.waiting_start = True
+        self.start_time = None  # set while a start builds up its lead
         self.minimum = None
         self.last = None
         self.packets = 0
         self.ignored = 0
 
-    def packet(self, lead):
+    def packet(self, lead, now):
         if abs(lead) > CRAZY_MS:
             self.ignored += 1
             return
         self.packets += 1
         self.last_packet = time.time()
         self.last = lead
+        if self.waiting_start:
+            self.waiting_start = False
+            self.start_time = now
+            self.starts.append(round(lead))
+        if self.start_time is not None:
+            # A buffered stream starts at once and builds up its lead while it plays: that is
+            # measured on its own, not mixed with the lead it has later.
+            elapsed = now - self.start_time
+            if lead >= GOOD_MS:
+                self.ready.append(round(elapsed * 1000))
+            elif elapsed >= START_SECONDS:
+                self.ready.append(None)
+            else:
+                return
+            self.start_time = None
         self.minimum = lead if self.minimum is None else min(self.minimum, lead)
         bucket = int(lead // BUCKET_MS)
         self.histogram[bucket] = self.histogram.get(bucket, 0) + 1
-        if self.waiting_start:
-            self.waiting_start = False
-            self.starts.append(round(lead))
 
     def usable(self):
-        """The lead the relay can count on: the slowest starts and the latest 1 % of packets."""
-        low = percentile(self.histogram, 0.01)
-        if low is None:
-            return None
-        return min([low, *self.starts])
+        """The lead the relay can count on once started: all but the latest 1 % of packets."""
+        return percentile(self.histogram, 0.01)
 
     def verdict(self):
         usable = self.usable()
-        if usable is None or self.packets < 200:
+        if usable is None or sum(self.histogram.values()) < 200:
             return "wait"
         return "good" if usable >= GOOD_MS else "tight" if usable >= TIGHT_MS else "bad"
 
@@ -128,10 +140,10 @@ class Session:
             "last_packet": self.last_packet,
             "sender_latency": self.sender_latency,
             "median": percentile(self.histogram, 0.5),
-            "p1": percentile(self.histogram, 0.01),
             "minimum": None if self.minimum is None else round(self.minimum),
             "last": None if self.last is None else round(self.last),
             "starts": self.starts[-20:],
+            "ready": self.ready[-20:],
             "usable": self.usable(),
             "verdict": self.verdict(),
             "packets": self.packets,
@@ -144,6 +156,7 @@ class Probe:
 
     def __init__(self, data_dir, run_dir):
         self.lock = threading.Lock()
+        self.clock = time.monotonic
         self.file = data_dir / "sessions.json"
         self.latency_file = run_dir / "latency_ms"
         self.announced = 0
@@ -192,7 +205,7 @@ class Probe:
             kind, connection = event["ev"], event["conn"]
             if kind == "packet":
                 if self.current and self.current.connection == connection:
-                    self.current.packet(event["lead"])
+                    self.current.packet(event["lead"], self.clock())
                 return
             if kind == "sender":
                 self.senders = {connection: event["values"]}
@@ -258,8 +271,8 @@ class Probe:
             for s in self.all_sessions():
                 lines.append(
                     f"#{s['number']} [{s['label'] or '-'}] {s['type']} announced={s['announced']}"
-                    f" -> {s['verdict']}: usable={s['usable']} median={s['median']} p1={s['p1']}"
-                    f" min={s['minimum']} starts={s['starts']} sender_latency={s['sender_latency']}"
+                    f" -> {s['verdict']}: usable={s['usable']} median={s['median']}"
+                    f" min={s['minimum']} starts={s['starts']} ready={s.get('ready')} sender_latency={s['sender_latency']}"
                     f" packets={s['packets']} ignored={s['ignored']}"
                 )
                 lines.append(f"   sender={json.dumps(s['sender'], ensure_ascii=False)}")

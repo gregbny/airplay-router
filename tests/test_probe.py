@@ -20,6 +20,12 @@ class ProbeTest(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name)
         self.probe = app.Probe(self.path, self.path)
+        self.now = 0.0
+        self.probe.clock = self.tick
+
+    def tick(self):  # one packet every 8 ms
+        self.now += 0.008
+        return self.now
 
     def stream(self, leads, connection=1, kind=96):
         self.probe.event({"ev": "session", "conn": connection, "type": kind, "announced": 0})
@@ -28,14 +34,19 @@ class ProbeTest(unittest.TestCase):
         return self.probe.state()["sessions"][-1]
 
     def test_verdicts(self):
-        self.assertEqual(self.stream([1900.0] * 300)["verdict"], "good")
-        self.assertEqual(self.stream([400.0] * 300)["verdict"], "tight")
-        self.assertEqual(self.stream([120.0] * 300)["verdict"], "bad")
+        self.assertEqual(self.stream([1900.0] * 1000)["verdict"], "good")
+        self.assertEqual(self.stream([400.0] * 1000)["verdict"], "tight")
+        self.assertEqual(self.stream([120.0] * 1000)["verdict"], "bad")
         self.assertEqual(self.stream([1900.0] * 10)["verdict"], "wait")
 
-    def test_slow_start_counts(self):
-        session = self.stream([150.0] + [4000.0] * 1000, kind=103)
-        self.assertEqual((session["usable"], session["median"]), (150, 4000))
+    def test_start_is_measured_apart(self):
+        session = self.stream([-344.0, 100.0, 300.0] + [5000.0] * 300, kind=103)
+        self.assertEqual((session["starts"], session["ready"]), ([-344], [24]))
+        self.assertEqual((session["usable"], session["minimum"]), (5000, 5000))
+        self.assertEqual(session["verdict"], "good")
+
+    def test_start_that_never_gets_ready(self):
+        self.assertEqual(self.stream([120.0] * 1000)["ready"], [None])
 
     def test_each_play_is_a_start(self):
         self.stream([600.0, 700.0])
