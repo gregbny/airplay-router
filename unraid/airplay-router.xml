@@ -3,7 +3,8 @@
   <Name>airplay-router</Name>
   <Repository>ghcr.io/gregbny/airplay-router:latest</Repository>
   <Registry>https://github.com/gregbny/airplay-router/pkgs/container/airplay-router</Registry>
-  <Network>host</Network>
+  <Network>br0</Network>
+  <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
   <Support>https://github.com/gregbny/airplay-router/issues</Support>
@@ -13,7 +14,7 @@
   <WebUI>http://[IP]:[PORT:8091]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router.xml</TemplateURL>
   <ExtraParams>--cap-add=SYS_NICE</ExtraParams>
-  <Config Name="Web UI port" Target="PORT" Default="8091" Mode="" Description="Web UI port (host network)." Type="Variable" Display="always" Required="true" Mask="false">8091</Config>
+  <Config Name="Web UI port" Target="PORT" Default="8091" Mode="" Description="Web UI port." Type="Variable" Display="always" Required="true" Mask="false">8091</Config>
   <Config Name="Speaker name" Target="NAME" Default="Maison (test)" Mode="" Description="Name shown in the AirPlay menus." Type="Variable" Display="always" Required="true" Mask="false">Maison (test)</Config>
   <Config Name="AirPlay port" Target="AIRPLAY_PORT" Default="7000" Mode="" Description="Change it only if port 7000 is taken." Type="Variable" Display="advanced" Required="true" Mask="false">7000</Config>
   <Config Name="Network interface" Target="INTERFACE" Default="" Mode="" Description="Interface to announce the speaker on, e.g. br0. Empty: the one of the default route." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>

@@ -32,6 +32,13 @@ MAX_ANNOUNCED_MS = 5000
 GOOD_MS = 500
 TIGHT_MS = 300
 
+# Avahi claims the reverse name of its address for itself alone, so two of them (the host's and
+# ours) can't share one IP address: ours would change its name for ever and never announce.
+CONFLICT_HELP = (
+    "another mDNS service owns this IP address, so the speaker can't be announced: "
+    "give the container its own IP address (Unraid: network type Custom: br0)"
+)
+
 
 def percentile(histogram, fraction):
     """The lead time (ms) below which `fraction` of the packets are."""
@@ -47,12 +54,15 @@ def percentile(histogram, fraction):
 
 
 def default_route_interface(routes):
-    """The interface of the IPv4 default route with the lowest metric (/proc/net/route)."""
+    """The interface of the IPv4 default route with the lowest metric (/proc/net/route).
+
+    Unraid's shim-* interfaces only link the host to its containers: they come last.
+    """
     best = None
     for line in routes.splitlines()[1:]:
         fields = line.split()
         if len(fields) > 7 and fields[1] == "00000000" and fields[7] == "00000000":
-            metric = int(fields[6])
+            metric = (fields[0].startswith("shim-"), int(fields[6]))
             if best is None or metric < best[0]:
                 best = (metric, fields[0])
     return best[1] if best else None
@@ -359,6 +369,7 @@ class Services:
         self.probe = probe
         self.processes = {}
         self.stopping = False
+        self.conflict = False
 
     def start(self):
         for name, command in self.COMMANDS:
@@ -375,6 +386,9 @@ class Services:
             self.processes[name] = process
             for line in process.stdout:
                 self.probe.add_log(name, line.rstrip())
+                if name == "avahi" and "Host name conflict" in line and not self.conflict:
+                    self.conflict = True
+                    self.probe.add_log("probe", CONFLICT_HELP)
             code = process.wait()
             if not self.stopping:
                 self.probe.add_log(name, f"stopped with code {code}, restarting in 3 s")

@@ -19,10 +19,13 @@ iPhones then send their audio earlier.
    wget -O /boot/config/plugins/dockerMan/templates-user/my-airplay-router.xml https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router.xml
    ```
 
-2. **Docker** tab → **Add Container** → template **airplay-router** → **Apply**.
-3. Web page: `http://<unraid-ip>:8091`.
+2. **Docker** tab → **Add Container** → template **airplay-router**.
+3. Network type **Custom: br0** (your LAN's name may differ), with a **fixed IP address** that is
+   free and outside your router's DHCP range → **Apply**.
+4. Web page: `http://<that-ip>:8091`.
 
-It needs `host` networking, and UDP ports 319 and 320 (AirPlay 2 clocks) must be free.
+It needs its own IP address. With `host` networking its mDNS service competes with Unraid's for
+the server's address, and the speaker never appears.
 
 ## Measure
 

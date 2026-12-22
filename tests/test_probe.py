@@ -120,6 +120,9 @@ class ProbeTest(unittest.TestCase):
                   "wlan0 00000000 0101A8C0 0003 0 0 600 00000000 0 0 0\n"
                   "br0 00000000 0101A8C0 0003 0 0 100 00000000 0 0 0\n")
         self.assertEqual(app.default_route_interface(routes), "br0")
+        shim = "shim-br0 00000000 0101A8C0 0003 0 0 0 00000000 0 0 0\n"
+        self.assertEqual(app.default_route_interface(routes + shim), "br0")
+        self.assertEqual(app.default_route_interface(header + shim), "shim-br0")
         self.assertIsNone(app.default_route_interface(header))
         self.assertEqual(app.quote('a"b\\c\n'), 'a\\"b\\\\c')
 
