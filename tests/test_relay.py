@@ -178,6 +178,7 @@ class SenderTest(unittest.TestCase):
         self.path = Path(folder.name)
         sender.BUFFERED_DIR = self.path / "buffered"
         sender.CHANNELS_DIR = self.path / "channels"
+        sender.CALIBRATION_DIR = self.path / "calibration"
         self.sender, self.puts = sender.Sender(self.path), []
         outputs = [{"id": i, "name": n, "type": t, "selected": True, "volume": 50, "offset_ms": 0}
                    for i, n, t in (("1", "Cuisine", "AirPlay 2"), ("2", "Salon", "AirPlay 2"),
@@ -251,6 +252,49 @@ class SenderTest(unittest.TestCase):
         self.sender.receiver.cut = lambda: None
         self.sender.control({"cut": True})
         self.assertEqual(asked, ["/api/player/cut?until_ns=5"])
+
+    def test_calibration(self):
+        def begin():
+            self.sender.receiver.head = 1
+        folder, self.sender.receiver.begin = sender.CALIBRATION_DIR, begin
+        self.sender.volume = 45
+        self.assertFalse(self.sender.post("/api/calibration", {"volume": 100}))
+        self.assertTrue(self.sender.post("/api/calibration", {"volume": 30}))
+        self.assertEqual(self.puts, [("1", {"volume": 30}), ("2", {"volume": 30})])
+        state = self.sender.state()["calibration"]
+        self.assertAlmostEqual(state["at_ns"] - time.monotonic_ns(), sender.CALIBRATION_LEAD * 1e9, delta=2e9)
+        for speaker, one in zip(state["speakers"], state["plan"]["sweeps"]):
+            data = (folder / speaker).read_bytes()
+            self.assertEqual(struct.unpack("=q", data[:8])[0], state["at_ns"])
+            samples = struct.unpack(f"={(len(data) - 8) // 2}h", data[8:])[::2]
+            self.assertAlmostEqual(len(samples) / relay.RATE, state["seconds"], places=3)
+            self.assertLessEqual(max(samples), 32767 * 0.2)
+            loud = [i / relay.RATE for i, sample in enumerate(samples) if abs(sample) > 3000]
+            starts = [b for a, b in zip([-1, *loud], loud) if b - a > 0.2]
+            for start, due in zip(starts, one["times"]):
+                self.assertAlmostEqual(start, due, delta=0.01)
+            self.assertEqual(len(starts), 5)
+        self.sender.end_calibration(at=1)  # an older one
+        self.assertEqual(len(list(folder.iterdir())), 2)
+        self.puts.clear()
+        self.sender.change({"id": "2", "follow": False})
+        self.sender.calibrate(40)  # louder, while the speakers are still connected: all of them
+        self.assertEqual(self.puts[-2:], [("1", {"volume": 40}), ("2", {"volume": 40})])
+        self.puts.clear()
+        self.sender.control({"connected": True})  # music comes
+        self.assertEqual((list(folder.iterdir()), self.sender.calibration), ([], None))
+        self.assertEqual(self.puts, [("1", {"volume": 45})])
+        self.sender.calibrate(30)  # it is paused: the volume of the second one belongs to something else
+        self.assertEqual(self.puts[1:], [("1", {"volume": 30})])
+
+    def test_no_calibration_over_music_or_of_one_speaker(self):
+        self.sender.receiver.sound_until = time.monotonic_ns() + 1_000_000_000
+        with self.assertRaisesRegex(ValueError, "music"):
+            self.sender.calibrate(30)
+        self.sender.speakers = lambda: [{"id": "1", "selected": True}, {"id": "2", "selected": False}]
+        with self.assertRaisesRegex(ValueError, "2 to 4"):
+            self.sender.calibrate(30)
+        self.assertEqual(self.puts, [])
 
     def test_unknown_speaker(self):
         with self.assertRaises(ValueError):

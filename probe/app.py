@@ -499,6 +499,9 @@ def make_handler(probe, page=HERE / "index.html"):
                 self.reply(200, probe.state())
             elif self.path == "/report.txt":
                 self.reply(200, probe.report(), "text/plain")
+            elif self.path in getattr(probe, "FILES", {}):
+                name, content_type = probe.FILES[self.path]
+                self.reply(200, (HERE / name).read_bytes(), content_type)
             else:
                 self.reply(404, {"error": "not found"})
 

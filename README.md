@@ -66,6 +66,31 @@ AirPlay's buffered audio instead of the realtime kind, and can be told to drop w
 If it refuses, the sender goes back to realtime by itself after about 10 seconds and its page says so.
 Tested with Shairport Sync only so far.
 
+## Calibrate the delays with a microphone
+
+A computer's microphone can tell how late each speaker is on the others, and which one is louder. This is
+new: tested with simulated speakers and rooms, not yet with real ones.
+
+1. Tick 2 to 4 speakers on the sender's page, and stop the music.
+2. On the Mac that has the microphone, put where you listen (sound takes 2.9 ms per metre), in the Terminal:
+
+   ```bash
+   curl -s http://<sender-ip>:8091/microphone.py | python3 - <sender-ip>:8091
+   ```
+
+   It opens the calibration page through `localhost`: a browser doesn't give the microphone to a plain
+   http page of another machine. The microphone is only listened to in the page, nothing is recorded or sent.
+3. Choose the speaker that the others must follow, then **Play the test sounds and listen**. The speakers
+   connect, then play five short sweeps each, in turn, for 8 seconds (15 for four speakers).
+4. The page shows the delays and proposes the settings. Nothing changes until you accept.
+
+Each connection may settle a little differently: measure two or three times before trusting a millisecond.
+The page says so when it can't hear a speaker, or when echoes make the result unsure, but a reflection much
+louder than the direct sound can still mislead it: check with the microphone in another place.
+The level is only a comparison between speakers at the volume of the test, from 500 Hz to 6 kHz: the room, the
+place of the microphone and the HomePod's own processing count. The test sets the speakers' volume, which
+the next stream sets again. If a WiiM's own delay changes, with wiim-volsync's presets for example, measure again.
+
 ## Measure
 
 1. Name the test on the page, e.g. `Mac, YouTube, Safari`.
@@ -99,7 +124,11 @@ those times, which OwnTone then uses instead of its own clock: the delay of the 
 also adds buffered audio (stream type 103), which OwnTone doesn't send. Such a speaker is told only
 once when to play, so `probe/relay.py` adds or removes single frames to follow the source's clock.
 
-Tests: `python3 tests/test_probe.py` and `python3 tests/test_relay.py` (no network). `tests/stream.sh`
+For the calibration, the patch replaces the silence sent to each speaker with that speaker's own sweeps
+(`probe/calibration.py`), at the same times and on the same connection: nothing reconnects in between.
+`probe/calibration.mjs` finds them in the microphone's sound with a matched filter.
+
+Tests: `python3 tests/test_probe.py`, `python3 tests/test_relay.py` and `node tests/test_calibration.mjs` (no network). `tests/stream.sh`
 streams from OwnTone to the image on a private Docker network, and compares the play times of a
 speaker behind the relay with those of a speaker that gets the same stream directly: the CI refuses
 to publish the image if they differ by 5 ms or more.

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AirPlay router: calibration</title>
+<style>
+:root { color-scheme: light dark; --bg:#f5f5f7; --card:#fff; --text:#1d1d1f; --soft:#6e6e73; --line:#d2d2d7; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111; --card:#1d1d1f; --text:#f5f5f7; --soft:#a1a1a6; --line:#3a3a3c; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system,system-ui,sans-serif; }
+main { max-width:760px; margin:auto; padding:20px 16px 60px; }
+h1 { font-size:22px; margin:0 0 4px; } p { margin:0 0 10px; } .soft { color:var(--soft); font-size:14px; }
+section { background:var(--card); border-radius:14px; padding:16px; margin-top:14px; }
+.speaker { border-top:1px solid var(--line); padding:12px 0; } .speaker:first-child { border:0; }
+label { display:flex; align-items:center; gap:10px; min-height:32px; } .name { font-weight:600; font-size:17px; }
+.more { padding-left:30px; } input[type=checkbox] { width:20px; height:20px; margin:0; }
+input[type=number] { width:90px; font:inherit; padding:6px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:inherit; }
+a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; user-select:all; }
+.speaker p { margin:4px 0 0 30px; } input[type=radio] { width:20px; height:20px; margin:0; } [hidden] { display:none !important; }
+button { font:inherit; padding:8px 14px; margin:6px 6px 0 0; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1 data-t="title"></h1>
+  <p class="soft" data-t="intro"></p>
+  <section id="away" hidden><p data-t="away"></p><pre id="command"></pre></section>
+  <section id="here" hidden>
+    <p data-t="reference"></p><div id="speakers"></div>
+    <label><span data-t="volume"></span><input id="volume" type="number" min="5" max="60" step="5" value="30"></label>
+    <button id="start" data-t="start"></button><button id="stop" data-t="stop" hidden></button><button id="apply" data-t="apply" hidden></button>
+    <p id="status" role="status"></p>
+  </section>
+  <section><p class="soft" data-t="limits"></p><p class="soft" data-t="wiim"></p><a href="/" data-t="back"></a></section>
+</main>
+<script type="module">
+import { compare, correction, listen } from "/calibration.mjs";
+const T = {
+  en: { title:"Calibration", back:"Speakers", start:"Play the test sounds and listen", stop:"Stop", apply:"Set these delays and listen again",
+    intro:"Each speaker plays a few short sweeps, in turn. The microphone tells which one is late, and which one is louder. Nothing is recorded or sent.",
+    away:"A browser gives the microphone only to this computer's own pages. In the Terminal of the computer that has the microphone:",
+    reference:"The other speakers will be set in time with the one you choose:", volume:"Volume of the test (5 to 60)",
+    limits:"Put the microphone where you listen: sound takes 2.9 ms per metre. Silence in the room, and no headphones as a microphone. The level is only a comparison, at this volume, between 500 Hz and 6 kHz.",
+    wiim:"For a WiiM driven by wiim-volsync, the measure is only valid with the preset (delay) that is active now, and the test changes its volume.",
+    asking:"Allow the microphone…", ready:"The speakers connect, the sound starts in", playing:"Listening…", thinking:"Measuring…", stopped:"Stopped.",
+    done:"Measured with", processed:"The browser still processes this microphone's sound: the level may be wrong.",
+    isReference:"reference", late:"ms late", early:"ms early", same:"in time", sure:"sure within", set:"delay to set:", now:"now", out:"out of the setting's range",
+    applying:"The speakers reconnect with their new delays…", few:"Choose 2 to 4 speakers on the speakers' page first.",
+    silent:"Not heard. It is silent, too quiet, or the room is too noisy.", unstable:"The delay changes from one sweep to the next: not reliable. Try again.",
+    echo:"Too much echo to tell when its sound arrives. Move the microphone, away from walls and tables.", failed:"The measure failed: nothing to set.",
+    lost:"The reference was not heard: no comparison.", mute:"The microphone gives no sound. Is it allowed in System Settings, Privacy, Microphone?",
+    "stop the music first":"Stop the music first.", "OwnTone isn't ready":"The sender isn't ready, try again." },
+  fr: { title:"Calibration", back:"Enceintes", start:"Jouer les sons de test et écouter", stop:"Arrêter", apply:"Régler ces délais et réécouter",
+    intro:"Chaque enceinte joue quelques sons brefs, à tour de rôle. Le micro dit laquelle est en retard, et laquelle est plus forte. Rien n'est enregistré ni envoyé.",
+    away:"Un navigateur ne donne le micro qu'aux pages de l'ordinateur lui-même. Dans le Terminal de l'ordinateur qui a le micro :",
+    reference:"Les autres enceintes seront calées sur celle que tu choisis :", volume:"Volume du test (5 à 60)",
+    limits:"Mets le micro là où tu écoutes : le son met 2,9 ms par mètre. Silence dans la pièce, et pas de casque comme micro. Le niveau n'est qu'une comparaison, à ce volume, entre 500 Hz et 6 kHz.",
+    wiim:"Pour un WiiM piloté par wiim-volsync, la mesure ne vaut que pour le preset (délai) actif en ce moment, et le test change son volume.",
+    asking:"Autorise le micro…", ready:"Les enceintes se connectent, le son commence dans", playing:"J'écoute…", thinking:"Je mesure…", stopped:"Arrêté.",
+    done:"Mesuré avec", processed:"Le navigateur traite encore le son de ce micro : le niveau peut être faux.",
+    isReference:"référence", late:"ms de retard", early:"ms d'avance", same:"synchro", sure:"sûr à", set:"délai à régler :", now:"actuel", out:"hors des limites du réglage",
+    applying:"Les enceintes se reconnectent avec leurs nouveaux délais…", few:"Choisis d'abord 2 à 4 enceintes sur la page des enceintes.",
+    silent:"Pas entendue. Elle est muette, trop faible, ou la pièce est trop bruyante.", unstable:"Le délai change d'un son à l'autre : pas fiable. Réessaie.",
+    echo:"Trop d'écho pour savoir quand son son arrive. Déplace le micro, loin des murs et des tables.", failed:"La mesure a échoué : rien à régler.",
+    lost:"La référence n'a pas été entendue : pas de comparaison.", mute:"Le micro ne donne aucun son. Est-il autorisé dans Réglages Système, Confidentialité, Micro ?",
+    "stop the music first":"Arrête d'abord la musique.", "OwnTone isn't ready":"Le sender n'est pas prêt, réessaie." },
+};
+const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ = id => document.getElementById(id);
+document.documentElement.lang = lang;
+document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
+$("command").textContent = `curl -s http://${location.host}/microphone.py | python3 - ${location.host}`;
+const number = (x, digits = 1) => x.toLocaleString(lang, { minimumFractionDigits:digits, maximumFractionDigits:digits });
+const say = text => $("status").textContent = text;
+let speakers = [], reference, results, todo = [], stop;
+
+async function ask(path, values) {
+  const r = await fetch(path, values && { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(values) });
+  const answer = await r.json();
+  if (!r.ok) throw new Error(answer.error);
+  return answer;
+}
+
+function show() {
+  todo = [];
+  $("speakers").replaceChildren(...speakers.map((s, k) => {
+    const div = document.createElement("div"), label = document.createElement("label"), radio = document.createElement("input"), name = document.createElement("span");
+    div.className = "speaker"; name.className = "name"; name.textContent = s.name;
+    radio.type = "radio"; radio.name = "reference"; radio.checked = s.id == reference; radio.onchange = () => { reference = s.id; show(); };
+    label.append(radio, name); div.append(label);
+    const line = text => { const p = document.createElement("p"); p.textContent = text; div.append(p); };
+    const one = results && compare(results, speakers.findIndex(x => x.id == reference))[k];
+    if (one?.error) line(t[one.error == "reference" ? "lost" : one.error]);
+    else if (one && s.id == reference) line(t.isReference);
+    else if (one) {
+      const set = correction(s.offset_ms, one.delay), usable = set >= -400 && set <= 1000;
+      line([Math.abs(one.delay) < 0.5 ? t.same : `${number(Math.abs(one.delay))} ${one.delay > 0 ? t.late : t.early}`,
+        `${t.sure} ${number(Math.max(0.1, one.doubt))} ms`, one.level === null ? "" : `${one.level > 0 ? "+" : ""}${number(one.level)} dB`].filter(x => x).join(" · "));
+      if (set != s.offset_ms) line(`${t.set} ${set} ms (${t.now} ${s.offset_ms})${usable ? "" : `, ${t.out}`}`);
+      if (set != s.offset_ms && usable) todo.push({ id:s.id, offset_ms:set });
+    }
+    return div;
+  }));
+  $("apply").hidden = !todo.length;
+}
+
+// The microphone as it is: what a browser does for calls would spoil the measure
+async function microphone() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1 } });
+  const track = stream.getAudioTracks()[0], context = new AudioContext(), chunks = [];
+  const close = () => { track.stop(); context.close(); };
+  try {
+    const code = 'registerProcessor("tap", class extends AudioWorkletProcessor { process([[one]]) { if (one) this.port.postMessage(one.slice()); return true; } })';
+    await context.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type:"text/javascript" })));
+    const tap = new AudioWorkletNode(context, "tap", { numberOfOutputs:0 });
+    tap.port.onmessage = e => chunks.push(e.data);
+    context.createMediaStreamSource(stream).connect(tap);
+    await context.resume();
+  } catch (error) { close(); throw error; }
+  const s = track.getSettings();
+  return { label:track.label, processed:s.echoCancellation || s.noiseSuppression || s.autoGainControl, rate:context.sampleRate, chunks, close };
+}
+
+async function run(changes) {
+  let mic, playing = false;
+  const stopped = new Promise((_, no) => stop = () => no(new Error("stopped")));
+  stopped.catch(() => {});
+  const wait = ms => Promise.race([stopped, new Promise(yes => setTimeout(yes, ms))]);
+  $("start").disabled = $("apply").disabled = true; $("stop").hidden = false;
+  try {
+    say(t.asking);
+    mic = await microphone();
+    if (changes.length) say(t.applying);
+    for (const change of changes) await ask("/api/speaker", change);
+    results = null;
+    playing = true;
+    const state = await Promise.race([stopped, ask("/api/calibration", { volume:Math.round(Number($("volume").value)) })]), c = state.calibration;
+    speakers = c.speakers.map(id => state.speakers.find(s => s.id == id));
+    if (!speakers.some(s => s.id == reference)) reference = speakers[0].id;
+    show();
+    const start = performance.now() + (c.at_ns - state.now_ns) / 1e6;
+    for (let left; (left = start - performance.now()) > 500;) { say(`${t.ready} ${Math.round(left / 1000)} s`); await wait(Math.min(left - 400, 1000)); }
+    mic.chunks.length = 0;
+    say(t.playing);
+    await wait(c.seconds * 1000 + 1900);
+    playing = false;
+    say(t.thinking);
+    await wait(50);
+    const recording = new Float32Array(mic.chunks.reduce((sum, x) => sum + x.length, 0));
+    mic.chunks.reduce((at, x) => { recording.set(x, at); return at + x.length; }, 0);
+    results = listen(recording, mic.rate, c.plan);
+    show();
+    say([`${t.done} « ${mic.label} ».`, mic.processed ? t.processed : "", results.some(r => r.heard) ? "" : t.failed].join(" "));
+  } catch (error) {
+    if (playing) ask("/api/calibration", { stop:true }).catch(() => {});
+    say(error.message.startsWith("choose") ? t.few : t[error.message] || `${error}`);
+  }
+  mic?.close();
+  $("start").disabled = $("apply").disabled = false; $("stop").hidden = true;
+}
+
+$("start").onclick = () => run([]);
+$("apply").onclick = () => run(todo);
+$("stop").onclick = () => stop();
+if (!navigator.mediaDevices) $("away").hidden = false;
+else {
+  $("here").hidden = false;
+  try {
+    speakers = ((await ask("/api/state")).speakers || []).filter(s => s.selected);
+    // What something else drives stays as it is: the WiiM
+    reference = (speakers.find(s => !s.follow) || speakers[0])?.id;
+    show();
+    if (speakers.length < 2) say(t.few);
+  } catch (error) { say(`${error}`); }
+}
+</script>
+</body>
+</html>

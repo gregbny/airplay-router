@@ -1,0 +1,140 @@
+// Finds the sweeps of calibration.py in a recording: when each speaker is heard, and how loud.
+// Used by calibration.html, in the browser: the recording stays on the computer.
+
+const HEARD = 0.12;      // likeness (0 to 1) of the recording and the sweep: noise alone stays below 0.07
+const ROUNDS = 3;        // needed, that agree within AGREE seconds
+const AGREE = 0.0005;
+const DOUBT = 0.003;     // echoes that make the arrival less certain than this are a failure
+const ECHO = 0.015;      // how long before the loudest arrival the direct sound may be
+const ROOM = 0.05;       // the level counts the reflections that the ear adds to the direct sound
+
+const median = list => [...list].sort((a, b) => a - b)[list.length >> 1];
+
+// The same samples as calibration.py's, at the microphone's rate
+export function sweep(plan, legs, rate) {
+  const count = Math.round(plan.seconds * rate), samples = new Float64Array(count);
+  for (let i = 0, phase = 0; i < count; i++) {
+    let place = (i + 0.5) / count * Math.abs(legs);
+    place = 1 - Math.abs(place % 2 - 1);
+    if (legs < 0) place = 1 - place;
+    samples[i] = Math.sin(phase) * Math.min(1, i / rate / plan.fade, (count - i) / rate / plan.fade);
+    phase += 2 * Math.PI * (plan.low + (plan.high - plan.low) * place) / rate;
+  }
+  return samples;
+}
+
+// In place, the length is a power of 2. The inverse isn't divided by the length.
+function fft(re, im, inverse) {
+  const n = re.length, swap = (a, i, j) => { const x = a[i]; a[i] = a[j]; a[j] = x; };
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { swap(re, i, j); swap(im, i, j); }
+  }
+  const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
+  for (let i = 0; i < n / 2; i++) {
+    cos[i] = Math.cos(2 * Math.PI * i / n);
+    sin[i] = Math.sin(2 * Math.PI * i / n) * (inverse ? 1 : -1);
+  }
+  for (let half = 1; half < n; half *= 2)
+    for (let start = 0, step = n / half / 2; start < n; start += 2 * half)
+      for (let k = 0; k < half; k++) {
+        const a = start + k, b = a + half, c = cos[k * step], s = sin[k * step];
+        const x = re[b] * c - im[b] * s, y = re[b] * s + im[b] * c;
+        re[b] = re[a] - x; im[b] = im[a] - y; re[a] += x; im[a] += y;
+      }
+}
+
+// Each speaker's arrivals: [{ heard, likeness, arrivals: [s or null for each round], doubt, level }]
+// An arrival is counted from when the sweep would be heard if the first one of the plan was due at 0.
+export function listen(recording, rate, plan) {
+  const loudest = recording.reduce((max, x) => Math.max(max, Math.abs(x)), 0);
+  if (!loudest) throw new Error("mute");
+  const size = 2 ** Math.ceil(Math.log2(recording.length + plan.seconds * rate)), zeros = () => new Float64Array(size);
+  const re = zeros(), im = zeros();
+  re.set(recording);
+  fft(re, im);
+  const first = Math.ceil(plan.low * size / rate), last = Math.floor(plan.high * size / rate);
+
+  // The recording between the two frequencies, seen through a filter. Its square is an energy, without ripple.
+  const through = (fre, fim) => {
+    const a = zeros(), b = zeros(), energy = new Float64Array(recording.length);
+    for (let i = first; i <= last; i++) {
+      a[i] = (re[i] * fre[i] + im[i] * fim[i]) * 2 / size;
+      b[i] = (im[i] * fre[i] - re[i] * fim[i]) * 2 / size;
+    }
+    fft(a, b, true);
+    return energy.map((_, i) => a[i] * a[i] + b[i] * b[i]);
+  };
+  const sums = new Float64Array(recording.length + 1);
+  through(zeros().fill(1), zeros()).forEach((x, i) => { sums[i + 1] = sums[i] + x; });
+  const between = (from, to) => sums[Math.min(to, recording.length)] - sums[from];
+
+  return plan.sweeps.map(({ legs, times }) => {
+    const samples = sweep(plan, legs, rate), fre = zeros(), fim = zeros();
+    fre.set(samples);
+    fft(fre, fim);
+    const found = through(fre, fim), own = samples.reduce((sum, x) => sum + x * x, 0);
+    // Compared with what is heard just before and after too: the end of another speaker's sweep, alone, looks like anything
+    const n = samples.length, likeness = i => Math.sqrt(2 * found[i] / own / (1e-12 + Math.max(
+      between(Math.max(0, i - n), i), between(i, i + n), between(Math.min(i + n, recording.length), i + 2 * n))));
+
+    // Where all the rounds look the most like the sweep: by bins of 2 ms, the clocks differ a little
+    const bin = Math.round(rate / 500), bins = new Float64Array(Math.ceil(found.length / bin));
+    for (let i = 0; i < found.length; i++) bins[Math.floor(i / bin)] = Math.max(bins[Math.floor(i / bin)], likeness(i));
+    let best = 0, score = -1;
+    for (let at = 0; at < bins.length; at++) {
+      let sum = 0;
+      for (const time of times) {
+        const i = at + Math.round(time * rate / bin);
+        sum += Math.max(bins[i - 1] || 0, bins[i] || 0, bins[i + 1] || 0);
+      }
+      if (sum > score) { score = sum; best = at; }
+    }
+
+    const rounds = times.map(time => {
+      const middle = (best + 0.5) * bin + time * rate, top = (from, to) => {
+        let at = Math.max(0, Math.round(from));
+        for (let i = at; i < Math.min(to, found.length); i++) if (found[i] > found[at]) at = i;
+        return at;
+      };
+      const loud = top(middle - 2.5 * bin, middle + 2.5 * bin);
+      if (!(likeness(loud) >= HEARD)) return null;
+      // The direct sound comes first, a reflection may be louder
+      const arrival = part => {
+        let i = Math.max(1, Math.round(loud - ECHO * rate));
+        while (i < loud && !(found[i] >= part * part * found[loud] && found[i] >= found[i - 1] && found[i] > found[i + 1])) i++;
+        return i;
+      };
+      const at = arrival(0.5), sum = (from, to) => found.slice(Math.max(0, Math.round(at + from * rate)), Math.round(at + to * rate)).reduce((a, b) => a + b, 0);
+      return { at: at / rate - time, doubt: (arrival(0.7) - arrival(0.25)) / rate, energy: sum(-0.002, ROOM) - sum(-0.008 - ROOM, -0.01) };
+    });
+
+    const good = rounds.filter(r => r);
+    if (good.length < ROUNDS) return { heard: false, likeness: score / times.length };
+    return {
+      heard: true, likeness: score / times.length, arrivals: rounds.map(r => r && r.at), doubt: median(good.map(r => r.doubt)),
+      level: loudest < 0.99 ? 10 * Math.log10(Math.max(1e-12, median(good.map(r => r.energy)))) : null,
+    };
+  });
+}
+
+// How much later (ms) and louder (dB) than the reference each speaker is, or why it isn't known
+export function compare(speakers, reference) {
+  const ref = speakers[reference];
+  return speakers.map(one => {
+    if (!one.heard) return { error: "silent" };
+    if (!ref.heard) return { error: "reference" };
+    const delays = one.arrivals.map((at, r) => at === null || ref.arrivals[r] === null ? null : at - ref.arrivals[r]).filter(d => d !== null);
+    const delay = delays.length ? median(delays) : 0, agreeing = delays.filter(d => Math.abs(d - delay) <= AGREE);
+    const doubt = one === ref ? 0 : Math.max(one.doubt, ref.doubt, ...agreeing.map(d => Math.abs(d - delay)));
+    if (agreeing.length < ROUNDS) return { error: "unstable" };
+    if (doubt > DOUBT) return { error: "echo" };
+    return { delay: delay * 1000, doubt: doubt * 1000, rounds: agreeing.length,
+      level: one.level === null || ref.level === null ? null : one.level - ref.level };
+  });
+}
+
+// The delay setting that brings a speaker in time with the reference: positive is later
+export const correction = (offset, delay) => Math.round(offset - delay);

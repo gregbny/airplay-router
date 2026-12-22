@@ -24,7 +24,7 @@ a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-si
   <h1 data-t="title"></h1>
   <p class="soft"><span data-t="intro"></span> <span id="version"></span></p>
   <section><p id="status" role="status"></p><div id="speakers"></div></section>
-  <section><p class="soft" data-t="help"></p><a href="/report.txt" target="_blank" data-t="report"></a></section>
+  <section><p class="soft" data-t="help"></p><p><a href="/calibration" data-t="calibration"></a></p><a href="/report.txt" target="_blank" data-t="report"></a></section>
   <section><details><summary data-t="log"></summary><pre id="log"></pre></details></section>
 </main>
 <script>
@@ -33,12 +33,12 @@ const T = {
     buffered:"Instant pause (buffered audio, experimental)", refused:"refused by this speaker, normal mode in use",
     offset:"Delay (ms, + = later, the speaker reconnects)", channel:"Channel", both:"Stereo", left:"Left only", right:"Right only", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
     late:"late chunks", help:"Untick the volume for a speaker that something else drives, such as a WiiM with wiim-volsync.",
-    report:"Full report", log:"Log", offline:"The container doesn't answer." },
+    calibration:"Calibrate the delays with a microphone", report:"Full report", log:"Log", offline:"The container doesn't answer." },
   fr: { title:"Enceintes du relais", intro:"Ce que reçoit l'enceinte virtuelle est joué ici, en synchro.", follow:"Suit le volume de l'émetteur",
     buffered:"Pause immédiate (audio buffered, à l'essai)", refused:"refusé par cette enceinte, mode normal utilisé",
     offset:"Délai (ms, + = plus tard, l'enceinte se reconnecte)", channel:"Canal", both:"Stéréo", left:"Gauche seule", right:"Droite seule", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
     late:"blocs en retard", help:"Décoche le volume pour une enceinte pilotée par autre chose, comme un WiiM avec wiim-volsync.",
-    report:"Rapport complet", log:"Journal", offline:"Le conteneur ne répond pas." },
+    calibration:"Calibrer les délais avec un micro", report:"Rapport complet", log:"Journal", offline:"Le conteneur ne répond pas." },
 };
 const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ = id => document.getElementById(id);
 document.documentElement.lang = lang;

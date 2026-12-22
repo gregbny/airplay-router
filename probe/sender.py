@@ -5,6 +5,7 @@ Its web page chooses the speakers. Standard library only.
 
 import json
 import os
+import struct
 import threading
 import time
 import urllib.error
@@ -14,6 +15,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import app
+import calibration
 import relay
 
 OWNTONE = "http://127.0.0.1:3689"
@@ -22,6 +24,9 @@ PIPE_DIR = Path("/run/relay")
 BUFFERED_DIR = Path("/run/buffered")
 # Likewise for each speaker that gets a single channel: "left" or "right"
 CHANNELS_DIR = Path("/run/channels")
+# What each speaker plays instead of the relay's silence, see patches/ and calibration.py
+CALIBRATION_DIR = Path("/run/calibration")
+CALIBRATION_LEAD = 8  # seconds: the speakers connect and measure our clock
 # How long before its play time OwnTone takes a chunk in: more than Wi-Fi speakers need (about
 # 250 ms), less than what the receiver sends ahead (app.RELAY_LEAD).
 BUFFER_MS = 1000
@@ -29,6 +34,9 @@ SIDES = ("left", "right")
 
 
 class Sender:
+    FILES = {"/calibration": ("calibration.html", "text/html"), "/calibration.mjs": ("calibration.mjs", "text/javascript"),
+             "/microphone.py": ("microphone.py", "text/plain")}
+
     def __init__(self, data_dir):
         self.lock = threading.RLock()
         self.file = data_dir / "sender.json"
@@ -38,6 +46,8 @@ class Sender:
         self.log = deque(maxlen=600)
         self.volume = None
         self.new_session = True
+        self.calibration = None
+        self.no_stream = True  # nothing but calibrations since the speakers were last released
         self.receiver = relay.Receiver(str(PIPE_DIR / "router.timed"), BUFFER_MS, self.control, self.add_log,
                                        self.restart)
         try:
@@ -55,6 +65,8 @@ class Sender:
         CHANNELS_DIR.mkdir(parents=True, exist_ok=True)
         for speaker, side in self.channels.items():
             (CHANNELS_DIR / speaker).write_text(side)
+        CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
+        self.end_calibration()  # none may be left: its time could come again after a restart
 
     def add_log(self, source, line):
         self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
@@ -89,7 +101,48 @@ class Sender:
             if o["type"].startswith("AirPlay") and o["name"] != app.NAME
         ]
 
+    def calibrate(self, volume):
+        """Each chosen speaker plays its own sweeps, once: something else listens, see calibration.html."""
+        with self.lock:
+            chosen = [s for s in self.speakers() or [] if s["selected"]]
+            if not 2 <= len(chosen) <= len(calibration.LEGS):
+                raise ValueError(f"choose 2 to {len(calibration.LEGS)} speakers")
+            if self.receiver.sound_until > time.monotonic_ns():
+                raise ValueError("stop the music first")
+            self.end_calibration()
+            self.no_stream = self.no_stream or not self.receiver.head
+            for speaker in chosen:  # connecting sends the volume, the last one may be old and loud
+                if speaker["follow"] or self.no_stream:
+                    self.put(speaker["id"], {"volume": volume})
+            self.receiver.begin()
+            if not self.receiver.head:
+                raise ValueError("OwnTone isn't ready")
+            seconds = calibration.seconds(len(chosen))
+            at = time.monotonic_ns() + CALIBRATION_LEAD * 1_000_000_000
+            self.calibration = {"at_ns": at, "seconds": seconds, "speakers": [s["id"] for s in chosen],
+                                "plan": calibration.plan(len(chosen))}
+            for k, speaker in enumerate(chosen):
+                (CALIBRATION_DIR / speaker["id"]).write_bytes(struct.pack("=q", at) + calibration.track(k, len(chosen)))
+            end = threading.Timer(CALIBRATION_LEAD + seconds, self.end_calibration, [at])
+            end.daemon = True
+            end.start()
+            self.add_log("sender", f"calibration of {', '.join(s['name'] for s in chosen)}, volume {volume}")
+
+    def end_calibration(self, at=None):
+        """`at`: only the one that began then."""
+        with self.lock:
+            if at and (not self.calibration or self.calibration["at_ns"] != at):
+                return
+            for path in CALIBRATION_DIR.iterdir():
+                path.unlink()
+            if self.calibration and self.volume is not None:
+                self.apply_volume()
+            self.calibration = None
+
     def control(self, values):
+        if values.get("connected") or values.get("session"):
+            self.end_calibration()
+            self.no_stream = False
         if values.get("connected") and self.volume is not None:
             if not self.receiver.head:
                 self.apply_volume(everyone=True)  # the last one known: the new one comes with the stream
@@ -171,6 +224,7 @@ class Sender:
         r = self.receiver
         return {"version": app.VERSION, "speakers": self.speakers(), "playing": r.fd is not None,
                 "lead_ms": r.lead_ms, "written": r.written, "late": r.late, "volume": self.volume,
+                "calibration": self.calibration, "now_ns": time.monotonic_ns(),
                 "log": list(self.log)[-60:]}
 
     def report(self):
@@ -181,9 +235,14 @@ class Sender:
                           json.dumps(state), *speakers, "", "--- log ---", *list(self.log), ""])
 
     def post(self, path, values):
-        if path != "/api/speaker":
+        if path == "/api/speaker":
+            self.change(values)
+        elif path == "/api/calibration" and values.get("stop"):
+            self.end_calibration()
+        elif path == "/api/calibration" and type(values.get("volume")) is int and 0 < values["volume"] <= 60:
+            self.calibrate(values["volume"])
+        else:
             return False
-        self.change(values)
         return True
 
 

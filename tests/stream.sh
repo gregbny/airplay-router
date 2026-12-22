@@ -2,6 +2,7 @@
 # End-to-end test, for the CI only: OwnTone streams a tone over AirPlay 2 to the image given as $1.
 # Then the relay: OwnTone plays bursts on the relay and on a speaker ("Direct") at the same time, the
 # relay plays them on another speaker ("Room"), and both must have the same play times.
+# Last, the calibration: each speaker behind the relay plays its own sounds, measured as with a microphone.
 # Both run on a private Docker network, so nothing reaches the local network.
 set -eu
 image=$1
@@ -41,12 +42,14 @@ docker run -d --name direct --network airplay-test --cap-add SYS_NICE -e NAME=Di
 # It doesn't take buffered audio either: the relay must go back to realtime by itself
 docker run -d --name refusing --network airplay-test --cap-add SYS_NICE -e NAME=Refusing -e PROBE_REFUSE_FLUSH=1 -e PROBE_REFUSE_ANCHOR=1 "$image" >/dev/null
 docker cp tests/onsets.py room:/onsets.py; docker cp tests/onsets.py direct:/onsets.py; docker cp tests/onsets.py refusing:/onsets.py
+docker cp tests/record.py room:/record.py; docker cp tests/record.py refusing:/record.py
 # the source: the image's own OwnTone, which tells its playback state as an iPhone does, unlike the 29.4 release
 docker run -d --name owntone --network airplay-test --cap-add SYS_NICE -p 3689:3689 -v "$work/media:/run/relay" -e ROLE=sender -e NAME=Source \
   --entrypoint sh "$image" -c 'sed -i -e "s/^BUFFER_MS = .*/BUFFER_MS = 2250/" -e "s/{{ .localhost. }}/{{ \"any\" }}/" /app/sender.py && exec tini -- python3 /app/app.py' >/dev/null
 
-python3 - <<'PY'
+WORK="$work" python3 - <<'PY'
 import json, os, subprocess, time, urllib.request
+WORK = os.environ["WORK"]
 
 def ask(url, method="GET", body=None):
     request = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
@@ -226,4 +229,39 @@ ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 with urllib.request.urlopen(SENDER + "/report.txt", timeout=5) as response:
     print("\n".join(response.read().decode().splitlines()[:6]))
+
+# The calibration, without a source: each speaker gets its own sweeps, one is buffered and one is realtime
+OFFSETS = {"Room": 30, "Refusing": -20}
+
+def calibrate(channel):
+    for name, ms in OFFSETS.items():
+        ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": ms, "channel": channel if name == "Room" else "both"})
+    state = ask(SENDER + "/api/calibration", "POST", {"volume": 30})
+    calibration, names = state["calibration"], {s["id"]: s["name"] for s in state["speakers"]}
+    names = [names[i] for i in calibration["speakers"]]
+    assert sorted(names) == ["Refusing", "Room"], names
+    runs = [subprocess.Popen(["docker", "exec", name.lower(), "python3", "/record.py", str(calibration["at_ns"] - 1_000_000_000),
+                              str(calibration["seconds"] + 2)], stdout=subprocess.PIPE) for name in names]
+    for name, run in zip(names, runs):
+        with open(f"{WORK}/{name}.raw", "wb") as f:
+            f.write(run.communicate()[0])
+
+    def listen(**gains):
+        done = subprocess.run(["node", "tests/listen.mjs", json.dumps(calibration["plan"]), *[f"{WORK}/{n}.raw:{g}" for n, g in gains.items()]],
+                              stdout=subprocess.PIPE, text=True, check=True)
+        print("calibration", gains, done.stdout, flush=True)
+        return json.loads(done.stdout)
+
+    heard = listen(**{names[0]: 1, names[1]: 0.25})
+    for name, arrivals in zip(names, heard["arrivals"]):  # when they had to be heard, the recording began 1 s before
+        assert arrivals and all(a and abs(a * 1000 - 1000 - OFFSETS[name]) < 5 for a in arrivals), f"{name} plays at the wrong time"
+    one = heard["compared"][1]
+    assert abs(one["delay"] - (OFFSETS[names[1]] - OFFSETS[names[0]])) < 1, "wrong delay"
+    assert abs(one["level"] + 12) < 0.5, "wrong level"
+    for i, name in enumerate(names):  # each one plays its own sweeps, and only them
+        assert [a is not None for a in listen(**{name: 1})["arrivals"]] == [i == 0, i == 1], f"{name} plays another speaker's sound"
+    wait("end of the calibration", lambda: not ask(SENDER + "/api/state")["calibration"], 10)
+
+calibrate("both")
+calibrate("right")  # OwnTone then has two streams
 PY

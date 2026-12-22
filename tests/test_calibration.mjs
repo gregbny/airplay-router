@@ -1,0 +1,110 @@
+// Synthetic recordings of what calibration.py really plays: node tests/test_calibration.mjs
+import assert from "node:assert";
+import { execFileSync } from "node:child_process";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { compare, correction, listen } from "../probe/calibration.mjs";
+
+const python = code => execFileSync("python3", ["-c", `import json, sys; sys.path.insert(0, sys.argv[1]); import calibration as c; ${code}`,
+  fileURLToPath(new URL("../probe", import.meta.url))], { maxBuffer: 1 << 26 });
+const PLAN = [2, 3, 4].reduce((all, n) => ({ ...all, [n]: JSON.parse(python(`print(json.dumps(c.plan(${n})))`)) }), {});
+const track = (k, n) => {
+  const bytes = python(`sys.stdout.buffer.write(c.track(${k}, ${n}))`);
+  return Float64Array.from({ length: bytes.length / 4 }, (_, i) => bytes.readInt16LE(i * 4) / 32768);
+};
+const TRACKS = { 2: [0, 1].map(k => track(k, 2)), 3: [0, 1, 2].map(k => track(k, 3)), 4: [0, 1, 2, 3].map(k => track(k, 4)) };
+
+let seed = Number(process.env.SEED || 1);
+const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+const gauss = () => Math.sqrt(-2 * Math.log(random())) * Math.cos(2 * Math.PI * random());
+
+// A speaker in a room: { delay in ms, db, echoes: [[ms, gain]], tail: gain of a reverberation of 0.4 s }
+function record(speakers, { rate = 48000, ppm = 0, noise = 0, hum = 0, began = 1.234 } = {}) {
+  const tracks = TRACKS[speakers.length], length = Math.round((tracks[0].length / 44100 + began + 1) * rate), out = new Float32Array(length);
+  speakers.forEach((speaker, k) => {
+    if (!speaker) return;
+    const dry = new Float64Array(length), step = 44100 / (rate * (1 + ppm / 1e6)), gain = 10 ** ((speaker.db || 0) / 20);
+    for (let j = 0; j < length; j++) {
+      const at = j * step - (began + (speaker.delay || 0) / 1000) * 44100, i = Math.floor(at);
+      for (let n = i - 7; n <= i + 8; n++) if (tracks[k][n]) {
+        const x = Math.PI * (at - n);
+        dry[j] += tracks[k][n] * (x ? Math.sin(x) / x : 1) * Math.cos(x / 17) ** 2;
+      }
+    }
+    const taps = [[0, 1], ...(speaker.echoes || [])];
+    for (let i = 0; speaker.tail && i < 150; i++) {
+      const ms = 3 + 397 * random();
+      taps.push([ms, speaker.tail * gauss() * 10 ** (-3 * ms / 400)]);
+    }
+    for (const [ms, tap] of taps) {
+      const shift = Math.round(ms * rate / 1000);
+      for (let j = shift; j < length; j++) out[j] += dry[j - shift] * tap * gain;
+    }
+  });
+  for (let j = 0; j < length; j++) out[j] += noise * gauss() + hum * Math.sin(2 * Math.PI * 50 * j / rate);
+  return { out, rate };
+}
+const measure = (speakers, options, reference = 0) => {
+  const { out, rate } = record(speakers, options);
+  return compare(listen(out, rate, PLAN[speakers.length]), reference);
+};
+const near = (value, expected, tolerance, what) => assert(Math.abs(value - expected) <= tolerance, `${what}: ${value}, expected ${expected}`);
+
+test("delays of both signs, and the level", () => {
+  for (const delay of [-350, -12.3, 0, 0.4, 87, 600]) for (const rate of [44100, 48000]) {
+    const [one, two] = measure([{}, { delay, db: -9 }], { rate, noise: 0.002 });
+    near(one.delay, 0, 0, "reference");
+    near(two.delay, delay, 0.1, "delay");
+    near(two.level, -9, 0.3, "level");
+    assert(two.doubt < 0.5 && two.rounds == 5);
+  }
+});
+
+test("a delay longer than a round is not mistaken for a short one", () => {
+  near(measure([{}, { delay: 1400 }])[1].delay, 1400, 0.1, "delay");
+});
+
+test("three and four speakers, any reference", () => {
+  const three = measure([{ delay: 20 }, { delay: -5, db: 6 }, { delay: 41, db: -6 }], { noise: 0.005 }, 1);
+  [25, 0, 46].forEach((delay, k) => near(three[k].delay, delay, 0.1, `speaker ${k}`));
+  [-6, 0, -12].forEach((level, k) => near(three[k].level, level, 0.5, `level ${k}`));
+  const four = measure([{}, { delay: 3 }, { delay: -3 }, { delay: 9 }]);
+  [0, 3, -3, 9].forEach((delay, k) => near(four[k].delay, delay, 0.1, `speaker ${k}`));
+});
+
+test("a noisy room, a hum and a clock that drifts", () => {
+  // The noise is as loud as the sweeps, over the whole band
+  const [, two] = measure([{}, { delay: 33, db: -3 }], { noise: 0.14, hum: 0.2, ppm: 150 });
+  near(two.delay, 33, 0.3, "delay");
+  near(two.level, -3, 1.5, "level");
+});
+
+test("reverberation, and a reflection louder than the direct sound", () => {
+  for (let i = 0; i < 2; i++) {
+    const [, two] = measure([{ tail: 0.35 }, { delay: -40, tail: 0.35, echoes: [[4, 1.2], [11, 0.6]] }], { noise: 0.003 });
+    near(two.delay, -40, 0.5, "delay");
+  }
+});
+
+test("failures are told, not measured", () => {
+  const errors = (...args) => measure(...args).map(one => one.error);
+  assert.deepEqual(errors([{}, null], { noise: 0.002 }), [undefined, "silent"]);
+  assert.deepEqual(errors([{}, null]), [undefined, "silent"]);  // no noise either: it must not see the other's sweeps
+  assert.deepEqual(errors([null, {}, {}], { noise: 0.002 }), ["silent", "reference", "reference"]);
+  assert.deepEqual(errors([null, null], { noise: 0.1 }), ["silent", "silent"]);
+  assert.deepEqual(errors([{}, { db: -20 }], { noise: 0.5 }), [undefined, "silent"]);  // drowned in the noise
+  assert.deepEqual(errors([{}, { echoes: [[8, 1.8]] }]), [undefined, "echo"]);  // which one is the speaker?
+  assert.throws(() => listen(new Float32Array(48000 * 9), 48000, PLAN[2]), /mute/);
+});
+
+test("too loud for the microphone: a delay but no level", () => {
+  const { out, rate } = record([{ db: 20 }, { delay: 5, db: 20 }]);
+  const [, two] = compare(listen(out.map(x => Math.max(-1, Math.min(1, x))), rate, PLAN[2]), 0);
+  near(two.delay, 5, 0.1, "delay");
+  assert.equal(two.level, null);
+});
+
+test("the correction", () => {
+  assert.equal(correction(0, 12.4), -12);  // heard too late: play earlier
+  assert.equal(correction(-30, -12.4), -18);
+});
