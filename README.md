@@ -56,6 +56,11 @@ The delay of a speaker (positive = later) lines it up with the others. It takes 
 connects, so changing it silences that speaker for about 3 seconds. A WiiM's own multiroom delay, which
 wiim-volsync sets, may add to it.
 
+The channel of a speaker is stereo by default. For two HomePods in a stereo pair, tick both. If they
+don't sound like left and right, set one to "Left only" and the other to "Right only": each then gets only
+its side. HomePod minis were [reported](https://github.com/NotEnxvinity/homepod-mini-linux) to sometimes
+play both channels each.
+
 "Instant pause" is a setting of each speaker, off by default and experimental. The speaker then gets
 AirPlay's buffered audio instead of the realtime kind, and can be told to drop what it has in advance.
 If it refuses, the sender goes back to realtime by itself after about 10 seconds and its page says so.

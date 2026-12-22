@@ -26,9 +26,9 @@ import math, struct, sys, wave
 with wave.open(sys.argv[1] + "/tone.wav", "wb") as f:
     f.setparams((2, 2, 44100, 0, "NONE", ""))
     f.writeframes(b"".join(struct.pack("<hh", *[int(3000 * math.sin(i * 0.06))] * 2) for i in range(44100 * 60)))
-with wave.open(sys.argv[1] + "/bursts.wav", "wb") as f:  # 0.2 s every 3 s
+with wave.open(sys.argv[1] + "/bursts.wav", "wb") as f:  # 0.2 s every 3 s, the right half as loud
     f.setparams((2, 2, 44100, 0, "NONE", ""))
-    f.writeframes(b"".join(struct.pack("<hh", *[int(12000 * math.cos(i * 0.06)) if 66150 <= i % 132300 < 74970 else 0] * 2)
+    f.writeframes(b"".join(struct.pack("<hh", *[int(a * math.cos(i * 0.06)) if 66150 <= i % 132300 < 74970 else 0 for a in (12000, 6000)])
                            for i in range(44100 * 180)))
 PY
 
@@ -182,10 +182,12 @@ def compare(what, seconds, offsets=(0, 0)):
     for name, errors in zip(names[1:], results):
         assert len(errors) >= 3, f"{name} is silent"
         assert max(map(abs, errors)) < 5, f"{name} is out of sync"
+    print("  peaks:", [one["peaks"] for one in (direct, *relayed)], flush=True)
+    return [[round(p / 6000, 1) for p in one["peaks"]] for one in (direct, *relayed)]
 
 ask(OWNTONE + "/api/queue/clear", "PUT")
 ask(f"{OWNTONE}/api/queue/items/add?uris={bursts[0]['uri']}&playback=start", "POST")
-compare("start", 14)
+assert compare("start", 14) == [[2, 1]] * 3, "the channels are mixed up"
 REFUSED = "Response to FLUSH from 'Refusing' was negative"
 refused = sender_log().count(REFUSED)
 volume = speakers()["Room"]["volume"]
@@ -209,11 +211,13 @@ time.sleep(5)
 compare("after a stuck player", 14)
 offsets = {"Room": 150, "Refusing": -80}  # while they play, one buffered and one realtime
 for name, ms in offsets.items():
-    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": ms})
+    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": ms,
+                                          "channel": "right" if name == "Room" else "left"})
 time.sleep(5)
-compare("with offsets of 150 and -80 ms", 14, (150, -80))
+peaks = compare("with offsets of 150 and -80 ms, right and left only", 14, (150, -80))
+assert peaks == [[2, 1], [1, 1], [2, 2]], "wrong channels"
 for name in offsets:
-    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": 0})
+    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": 0, "channel": "both"})
 time.sleep(5)
 if int(os.environ.get("SOAK") or 0):  # does the error settle or grow?
     ask(OWNTONE + "/api/player/repeat?state=single", "PUT")

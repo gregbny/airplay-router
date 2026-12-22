@@ -20,9 +20,12 @@ OWNTONE = "http://127.0.0.1:3689"
 PIPE_DIR = Path("/run/relay")
 # A file named after the id of each speaker that gets buffered audio. OwnTone removes it if the speaker refuses.
 BUFFERED_DIR = Path("/run/buffered")
+# Likewise for each speaker that gets a single channel: "left" or "right"
+CHANNELS_DIR = Path("/run/channels")
 # How long before its play time OwnTone takes a chunk in: more than Wi-Fi speakers need (about
 # 250 ms), less than what the receiver sends ahead (app.RELAY_LEAD).
 BUFFER_MS = 1000
+SIDES = ("left", "right")
 
 
 class Sender:
@@ -31,6 +34,7 @@ class Sender:
         self.file = data_dir / "sender.json"
         self.fixed = set()  # speakers whose volume something else drives, e.g. wiim-volsync
         self.buffered = set()  # speakers that can be silenced at once, see patches/
+        self.channels = {}  # id: "left" or "right", for speakers that don't get stereo
         self.log = deque(maxlen=600)
         self.volume = None
         self.new_session = True
@@ -40,6 +44,7 @@ class Sender:
             saved = json.loads(self.file.read_text())
             self.fixed = {str(i) for i in saved["fixed"]}
             self.buffered = {str(i) for i in saved.get("buffered", []) if str(i).isdigit()}
+            self.channels = {i: c for i, c in dict(saved.get("channels", {})).items() if i.isdigit() and c in SIDES}
         except FileNotFoundError:
             pass
         except (ValueError, KeyError, TypeError) as error:
@@ -47,6 +52,9 @@ class Sender:
         BUFFERED_DIR.mkdir(parents=True, exist_ok=True)
         for speaker in self.buffered:
             (BUFFERED_DIR / speaker).touch()
+        CHANNELS_DIR.mkdir(parents=True, exist_ok=True)
+        for speaker, side in self.channels.items():
+            (CHANNELS_DIR / speaker).write_text(side)
 
     def add_log(self, source, line):
         self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
@@ -75,7 +83,7 @@ class Sender:
         return [
             {"id": o["id"], "name": o["name"], "type": o["type"], "selected": o["selected"],
              "volume": o["volume"], "offset_ms": o["offset_ms"], "follow": o["id"] not in self.fixed,
-             "buffered": o["id"] in self.buffered,
+             "channel": self.channels.get(o["id"], "both"), "buffered": o["id"] in self.buffered,
              "refused": o["id"] in self.buffered and not (BUFFERED_DIR / o["id"]).exists()}
             for o in outputs
             if o["type"].startswith("AirPlay") and o["name"] != app.NAME
@@ -134,10 +142,19 @@ class Sender:
                 (BUFFERED_DIR / speaker).unlink(missing_ok=True)
             self.save()
             reconnect = True
+        if values.get("channel") in ("both", *SIDES) and values["channel"] != known[speaker]["channel"]:
+            if values["channel"] == "both":
+                del self.channels[speaker]
+                (CHANNELS_DIR / speaker).unlink(missing_ok=True)
+            else:
+                self.channels[speaker] = values["channel"]
+                (CHANNELS_DIR / speaker).write_text(values["channel"])
+            self.save()
+            reconnect = True
         if type(values.get("offset_ms")) is int and -400 <= values["offset_ms"] <= 1000:
             self.put(speaker, {"offset_ms": values["offset_ms"]})
             reconnect = reconnect or values["offset_ms"] != known[speaker]["offset_ms"]
-        if reconnect and known[speaker]["selected"]:  # both take effect when the speaker connects
+        if reconnect and known[speaker]["selected"]:  # they take effect when the speaker connects
             self.put(speaker, {"selected": False})
             values["selected"] = True
         if type(values.get("selected")) is bool:
@@ -147,7 +164,8 @@ class Sender:
 
     def save(self):
         with self.lock:
-            self.file.write_text(json.dumps({"fixed": sorted(self.fixed), "buffered": sorted(self.buffered)}))
+            self.file.write_text(json.dumps({"fixed": sorted(self.fixed), "buffered": sorted(self.buffered),
+                                             "channels": self.channels}))
 
     def state(self):
         r = self.receiver

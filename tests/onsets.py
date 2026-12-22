@@ -9,6 +9,7 @@ sys.path.insert(0, "/app")
 import relay
 
 parser, quiet, onsets, blocks, last, leads, flushes = relay.BlockParser(), 0, [], 0, None, [], []
+peaks = [0, 0]
 if "start" in sys.argv:  # nothing played before: a sound in the very first block counts too
     quiet = relay.RATE + 1
 offset, began = relay.raw_to_monotonic(), time.monotonic()
@@ -30,7 +31,8 @@ while time.monotonic() < deadline:
             continue
         blocks += 1
         leads.append(round((play_time + offset) / 1e6 - now))
-        for i, (left,) in enumerate(struct.iter_unpack("=hxx", audio)):
+        for i, (left, right) in enumerate(struct.iter_unpack("=hh", audio)):
+            peaks = [max(peaks[0], left), max(peaks[1], right)]
             if abs(left) < 1000:
                 quiet += 1
             else:
@@ -39,4 +41,4 @@ while time.monotonic() < deadline:
                 quiet = 0
                 last = (play_time + offset) / 1e6 + i * 1000 / relay.RATE
 ppm = (relay.raw_to_monotonic() - offset) / (time.monotonic() - began) / 1000
-print(json.dumps({"onsets": onsets, "blocks": blocks, "last": last, "leads": [min(leads or [0]), max(leads or [0])], "flushes": flushes, "ppm": round(ppm, 2)}))
+print(json.dumps({"onsets": onsets, "blocks": blocks, "last": last, "leads": [min(leads or [0]), max(leads or [0])], "flushes": flushes, "peaks": peaks, "ppm": round(ppm, 2)}))

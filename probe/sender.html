@@ -31,12 +31,12 @@ a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-si
 const T = {
   en: { title:"Relay speakers", intro:"What the virtual speaker receives is played here, in sync.", follow:"Follows the sender's volume",
     buffered:"Instant pause (buffered audio, experimental)", refused:"refused by this speaker, normal mode in use",
-    offset:"Delay (ms, + = later, the speaker reconnects)", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
+    offset:"Delay (ms, + = later, the speaker reconnects)", channel:"Channel", both:"Stereo", left:"Left only", right:"Right only", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
     late:"late chunks", help:"Untick the volume for a speaker that something else drives, such as a WiiM with wiim-volsync.",
     report:"Full report", log:"Log", offline:"The container doesn't answer." },
   fr: { title:"Enceintes du relais", intro:"Ce que reçoit l'enceinte virtuelle est joué ici, en synchro.", follow:"Suit le volume de l'émetteur",
     buffered:"Pause immédiate (audio buffered, à l'essai)", refused:"refusé par cette enceinte, mode normal utilisé",
-    offset:"Délai (ms, + = plus tard, l'enceinte se reconnecte)", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
+    offset:"Délai (ms, + = plus tard, l'enceinte se reconnecte)", channel:"Canal", both:"Stéréo", left:"Gauche seule", right:"Droite seule", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
     late:"blocs en retard", help:"Décoche le volume pour une enceinte pilotée par autre chose, comme un WiiM avec wiim-volsync.",
     report:"Rapport complet", log:"Journal", offline:"Le conteneur ne répond pas." },
 };
@@ -65,14 +65,18 @@ function speaker(s) {
   o.value = s.offset_ms; o.min = -400; o.max = 1000; o.step = 5; 
   // The speaker reconnects at each change: wait for the last click on the arrows
   o.onchange = () => { clearTimeout(timers[s.id]); timers[s.id] = setTimeout(() => change({ id:s.id, offset_ms:Math.round(Number(o.value)) }), 1000); };
-  div.append(name, follow, buffered, offset);
+  const channel = document.createElement("label"), c = document.createElement("select"); channel.className = "more";
+  c.append(...["both", "left", "right"].map(v => new Option(t[v], v))); c.value = s.channel;
+  c.onchange = () => change({ id:s.id, channel:c.value });
+  channel.append(t.channel + " ", c);
+  div.append(name, follow, buffered, channel, offset);
   return div;
 }
 function show(s) {
   $("version").textContent = `(${s.version})`;
   $("status").textContent = !s.speakers ? t.starting : s.playing ? `${t.playing}${s.late ? ` · ${s.late} ${t.late}` : ""}` : t.idle;
-  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.buffered, x.refused, x.offset_ms]));
-  if (key != shown && document.activeElement?.type != "number") {
+  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.buffered, x.refused, x.offset_ms, x.channel]));
+  if (key != shown && !/number|select/.test(document.activeElement?.type)) {
     shown = key;
     $("speakers").replaceChildren(...(s.speakers?.length ? s.speakers.map(speaker) : [s.speakers ? t.none : ""]));
   }

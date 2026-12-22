@@ -177,6 +177,7 @@ class SenderTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)
         sender.BUFFERED_DIR = self.path / "buffered"
+        sender.CHANNELS_DIR = self.path / "channels"
         self.sender, self.puts = sender.Sender(self.path), []
         outputs = [{"id": i, "name": n, "type": t, "selected": True, "volume": 50, "offset_ms": 0}
                    for i, n, t in (("1", "Cuisine", "AirPlay 2"), ("2", "Salon", "AirPlay 2"),
@@ -197,7 +198,7 @@ class SenderTest(unittest.TestCase):
         for values in ({"session": True}, {"volume": 20}, {"volume": 30}):
             self.sender.control(values)
         self.assertEqual(self.puts, [("1", {"volume": 20}), ("2", {"volume": 20}), ("1", {"volume": 30})])
-        self.assertEqual(json.loads((self.path / "sender.json").read_text()), {"fixed": ["2"], "buffered": []})
+        self.assertEqual(json.loads((self.path / "sender.json").read_text()), {"fixed": ["2"], "buffered": [], "channels": {}})
 
     def test_speakers_get_ready_as_soon_as_a_sender_connects(self):
         begun = []
@@ -226,6 +227,21 @@ class SenderTest(unittest.TestCase):
         self.puts.clear()
         self.sender.change({"id": "2", "offset_ms": -120})
         self.assertEqual(self.puts, [("2", {"offset_ms": -120}), ("2", {"selected": False}), ("2", {"selected": True})])
+
+    def test_a_speaker_may_get_one_channel(self):
+        self.sender.change({"id": "1", "channel": "both"})  # as before
+        self.assertEqual(self.puts, [])
+        self.sender.change({"id": "1", "channel": "left"})
+        self.assertEqual(self.puts, [("1", {"selected": False}), ("1", {"selected": True})])
+        self.assertEqual([s["channel"] for s in self.sender.speakers()], ["left", "both"])
+        self.assertEqual((sender.CHANNELS_DIR / "1").read_text(), "left")
+        (sender.CHANNELS_DIR / "1").unlink()  # a new container
+        self.assertEqual(sender.Sender(self.path).channels, {"1": "left"})
+        self.assertEqual((sender.CHANNELS_DIR / "1").read_text(), "left")
+        self.sender.change({"id": "1", "channel": "both"})
+        self.assertFalse((sender.CHANNELS_DIR / "1").exists())
+        self.sender.change({"id": "1", "channel": "../x"})
+        self.assertEqual(self.sender.channels, {})
 
     def test_the_sound_is_cut_only_if_there_is_some(self):
         asked = []
