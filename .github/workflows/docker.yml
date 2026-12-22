@@ -2,7 +2,7 @@ name: Docker image
 
 on:
   push:
-    branches: [main, relay]
+    branches: [main, 'relay*']
   workflow_dispatch:
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
       - run: tests/stream.sh airplay-router:test
         timeout-minutes: 18
         env:
-          SOAK: ${{ github.ref == 'refs/heads/relay' && 420 || 0 }}
+          SOAK: ${{ github.ref == 'refs/heads/relay-soak' && 420 || 0 }}
       - uses: docker/login-action@v3
         if: github.ref == 'refs/heads/main'
         with:

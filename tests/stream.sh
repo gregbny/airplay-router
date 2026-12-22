@@ -16,7 +16,7 @@ cleanup() {
     echo "--- room ---"; docker logs room 2>&1 | tail -n 30
     echo "--- owntone ---"; docker logs owntone 2>&1 | tail -n 60
   fi
-  docker rm -f probe sender room direct owntone >/dev/null 2>&1 || true
+  docker rm -f probe sender room direct refusing owntone >/dev/null 2>&1 || true
   docker network rm airplay-test >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -37,7 +37,9 @@ docker run -d --name probe --network airplay-test --cap-add SYS_NICE -p 8091:809
 docker run -d --name sender --network airplay-test --cap-add SYS_NICE -p 8092:8091 -e ROLE=sender "$image" >/dev/null
 docker run -d --name room --network airplay-test --cap-add SYS_NICE -e NAME=Room "$image" >/dev/null
 docker run -d --name direct --network airplay-test --cap-add SYS_NICE -e NAME=Direct "$image" >/dev/null
-docker cp tests/onsets.py room:/onsets.py; docker cp tests/onsets.py direct:/onsets.py
+# like the HomePod that answered 500 to a pause: the relay must reconnect it, and go on with the others
+docker run -d --name refusing --network airplay-test --cap-add SYS_NICE -e NAME=Refusing -e PROBE_REFUSE_FLUSH=1 "$image" >/dev/null
+docker cp tests/onsets.py room:/onsets.py; docker cp tests/onsets.py direct:/onsets.py; docker cp tests/onsets.py refusing:/onsets.py
 docker run -d --name owntone --network airplay-test -p 3689:3689 -v "$work/media:/srv/media" -v "$work/cache:/var/cache/owntone" owntone/owntone:latest >/dev/null
 
 python3 - <<'PY'
@@ -108,22 +110,32 @@ def speakers():
     return {s["name"]: s for s in ask(SENDER + "/api/state")["speakers"] or []}
 
 ask(OWNTONE + "/api/player/stop", "PUT")
-wait("relay speakers", lambda: {"Room", "Direct"} <= set(speakers()))
+wait("relay speakers", lambda: {"Room", "Direct", "Refusing"} <= set(speakers()))
 assert "Maison (test)" not in speakers()
-ask(SENDER + "/api/speaker", "POST", {"id": speakers()["Room"]["id"], "selected": True})
-wait("Room selected", lambda: speakers()["Room"]["selected"])
+for name in ("Room", "Refusing"):
+    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "selected": True})
+    wait(name + " selected", lambda: speakers()[name]["selected"])
 ask(f"{OWNTONE}/api/outputs/{wait('Direct', lambda: output('Direct'))['id']}", "PUT", {"selected": True})
 ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"volume": 40})
 bursts = wait("bursts", lambda: ask(OWNTONE + "/api/search?type=tracks&query=bursts")["tracks"]["items"])
 
+def sender_log():
+    done = subprocess.run(["docker", "logs", "sender"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return done.stdout
+
 def compare(what, seconds):
+    names = ("direct", "room", "refusing")
     runs = [subprocess.Popen(["docker", "exec", name, "python3", "/onsets.py", str(seconds)],
-                             stdout=subprocess.PIPE, text=True) for name in ("direct", "room")]
-    direct, room = [json.loads(run.communicate()[0]) for run in runs]
-    errors = [round(r - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in room["onsets"]] if direct["onsets"] else []
-    print(f"{what}: blocks direct={direct['blocks']} room={room['blocks']}, clocks apart by {direct['ppm']} ppm, relay error in ms: {errors}", flush=True)
-    assert len(errors) >= 3, "the relay is silent"
-    assert max(map(abs, errors)) < 5, "the relay is out of sync"
+                             stdout=subprocess.PIPE, text=True) for name in names]
+    direct, *relayed = [json.loads(run.communicate()[0]) for run in runs]
+    assert direct["onsets"], "the source is silent"
+    print(f"{what}: blocks direct={direct['blocks']}, clocks apart by {direct['ppm']} ppm", flush=True)
+    results = [[round(r - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in one["onsets"]] for one in relayed]
+    for name, one, errors in zip(names[1:], relayed, results):
+        print(f"  {name}: blocks={one['blocks']}, relay error in ms: {errors}", flush=True)
+    for name, errors in zip(names[1:], results):
+        assert len(errors) >= 3, f"{name} is silent"
+        assert max(map(abs, errors)) < 5, f"{name} is out of sync"
 
 ask(OWNTONE + "/api/queue/clear", "PUT")
 ask(f"{OWNTONE}/api/queue/items/add?uris={bursts[0]['uri']}&playback=start", "POST")
@@ -136,6 +148,12 @@ ask(OWNTONE + "/api/player/play", "PUT")
 compare("after a pause", 25)
 ask(OWNTONE + "/api/player/seek?position_ms=60000", "PUT")
 compare("after a jump", 25)
+assert "was negative" in sender_log(), "the refusal was not tested"
+subprocess.run(["docker", "exec", "sender", "python3", "-c",  # the safety net: a player that stays paused
+                "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:3689/api/player/pause', method='PUT'))"], check=True)
+wait("playback restarted", lambda: "restarting playback" in sender_log())
+time.sleep(5)
+compare("after a stuck player", 25)
 if int(os.environ.get("SOAK") or 0):  # does the error settle or grow?
     ask(OWNTONE + "/api/player/repeat?state=single", "PUT")
     compare("soak", int(os.environ["SOAK"]))

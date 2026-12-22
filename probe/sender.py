@@ -31,7 +31,8 @@ class Sender:
         self.log = deque(maxlen=600)
         self.volume = None
         self.new_session = True
-        self.receiver = relay.Receiver(str(PIPE_DIR / "router.timed"), BUFFER_MS, self.control, self.add_log)
+        self.receiver = relay.Receiver(str(PIPE_DIR / "router.timed"), BUFFER_MS, self.control, self.add_log,
+                                       self.restart)
         try:
             self.fixed = {str(i) for i in json.loads(self.file.read_text())["fixed"]}
         except FileNotFoundError:
@@ -49,6 +50,13 @@ class Sender:
         with urllib.request.urlopen(request, timeout=5) as response:
             answer = response.read()
         return json.loads(answer) if answer else None
+
+    def restart(self):
+        """OwnTone no longer reads its pipe: once stopped, it empties it and starts at the next audio."""
+        try:
+            self.ask("/api/player/stop", "PUT")
+        except (OSError, ValueError) as error:
+            self.add_log("sender", f"OwnTone can't be stopped: {error}")
 
     def speakers(self):
         """The AirPlay speakers, without the relay's own input: that would be a loop."""

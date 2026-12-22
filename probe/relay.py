@@ -220,12 +220,15 @@ class Receiver:
     """Sender side: from the TCP connection to OwnTone's pipe."""
 
     MIN_LEAD_NS = 400_000_000  # audio due sooner can't reach the speakers in time
+    STUCK_SECONDS = 2  # rest after OwnTone stopped reading, while it is restarted
     STOP_SECONDS = 8  # an app that jumps in a film closes its stream and opens a new one
 
-    def __init__(self, pipe, buffer_ms, on_control, log):
+    def __init__(self, pipe, buffer_ms, on_control, log, on_stuck=lambda: None):
         self.pipe = pipe
         self.buffer_ns = buffer_ms * 1_000_000
         self.on_control = on_control
+        self.on_stuck = on_stuck
+        self.blocked_until = 0
         self.log = log
         self.fd = None
         self.lock = threading.Lock()
@@ -282,6 +285,8 @@ class Receiver:
 
     def write(self, record):
         with self.lock:
+            if time.monotonic() < self.blocked_until:
+                return
             if self.fd is None:
                 try:
                     self.fd = os.open(self.pipe, os.O_WRONLY | os.O_NONBLOCK)
@@ -293,8 +298,11 @@ class Receiver:
                     done += os.write(self.fd, record[done:])
                 except BlockingIOError:
                     if time.monotonic() > deadline:
-                        self.log("relay", "OwnTone doesn't read its pipe: closing it")
+                        self.log("relay", "OwnTone doesn't read its pipe: restarting playback")
                         self.close()  # never leave half a record in front of the next one
+                        self.blocked_until = time.monotonic() + self.STUCK_SECONDS
+                        # not in this thread: the audio must not queue up, it would all be late
+                        threading.Thread(target=self.on_stuck, daemon=True).start()
                         return
                     select.select([], [self.fd], [], 0.1)
                 except OSError:

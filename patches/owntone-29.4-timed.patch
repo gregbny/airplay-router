@@ -174,7 +174,7 @@ index 83a0300..b7b3e04 100644
    .deinit = deinit,
  };
 diff --git a/src/player.c b/src/player.c
-index fe74a6d..8212bf1 100644
+index fe74a6d..0de3fc6 100644
 --- a/src/player.c
 +++ b/src/player.c
 @@ -262,6 +262,12 @@ struct player_session
@@ -294,3 +294,25 @@ index fe74a6d..8212bf1 100644
      }
  
    if (pb_session.read_deficit_max && pb_session.read_deficit > pb_session.read_deficit_max)
+@@ -1581,7 +1629,11 @@ device_flush_cb(struct output_device *device, enum output_device_state status)
+ 
+   DPRINTF(E_DBG, L_PLAYER, "Callback from %s device %s to device_flush_cb (status %d)\n", device->type_name, device->name, status);
+ 
++  outputs_device_stop_delayed(device, device_streaming_cb);
++
++ out:
+   // Used by pb_suspend - is basically the bottom half
++  // airplay-router: also after a failure (HomePods may answer 500), or playback never restarts
+   if (player_flush_pending > 0)
+     {
+       player_flush_pending--;
+@@ -1589,9 +1641,6 @@ device_flush_cb(struct output_device *device, enum output_device_state status)
+ 	input_buffer_full_cb(player_playback_start);
+     }
+ 
+-  outputs_device_stop_delayed(device, device_streaming_cb);
+-
+- out:
+   commands_exec_end(cmdbase, 0);
+ }
+ 

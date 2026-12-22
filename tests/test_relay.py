@@ -1,5 +1,6 @@
 import io
 import json
+import threading
 import os
 import struct
 import sys
@@ -65,6 +66,22 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(controls[0], {"volume": 40})
             self.assertIsNotNone(receiver.stop_at)
             receiver.close()
+
+    def test_a_stuck_player_is_restarted_without_queueing_audio(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pipe, stuck = f"{folder}/router.timed", threading.Event()
+            os.mkfifo(pipe)
+            reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)  # and never reads
+            self.addCleanup(os.close, reader)
+            receiver = relay.Receiver(pipe, 1000, print, lambda *_: None, stuck.set)
+            due = time.monotonic_ns() + 60_000_000_000
+            while not receiver.blocked_until:
+                receiver.audio(due, bytes(17640))
+            self.assertTrue(stuck.wait(1))
+            began = time.monotonic()
+            for _ in range(20):
+                receiver.audio(due, bytes(17640))
+            self.assertLess(time.monotonic() - began, 0.5)
 
     def test_garbage_is_refused(self):
         receiver = relay.Receiver("/nowhere", 1000, print, print)
