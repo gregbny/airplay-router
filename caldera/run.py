@@ -2,7 +2,6 @@
 
 import fcntl
 import hashlib
-import io
 import ipaddress
 import json
 import os
@@ -11,7 +10,6 @@ import signal
 import socket
 import subprocess
 import sys
-import tarfile
 import threading
 import time
 import urllib.request
@@ -59,8 +57,7 @@ def install():
             raise ValueError("this isn't the archive that was tested")
         subprocess.run(["rm", "-rf", str(temporary)], check=True)
         temporary.mkdir()
-        with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-            files.extractall(temporary, filter="data")
+        subprocess.run(["tar", "-xz", "--no-same-owner", "-C", str(temporary)], input=archive, check=True)
         temporary.rename(folder)
     return folder
 
@@ -181,7 +178,7 @@ def main():
             log(f"Caldera stopped with code {process.wait()}")
             if refused:
                 forget()
-        except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
             log(f"Caldera can't start: {error!r}, trying again")
         time.sleep(10)
 
