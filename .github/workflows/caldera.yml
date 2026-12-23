@@ -1,0 +1,15 @@
+name: Caldera trial
+on:
+  push:
+    branches: [caldera]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker build -t base plexamp
+          docker run --rm --entrypoint bash -v "$PWD/lab:/lab:ro" base /lab/caldera.sh
