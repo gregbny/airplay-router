@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>airplay-router-plexamp</Name>
+  <Repository>ghcr.io/gregbny/airplay-router:plexamp-dev</Repository>
+  <Registry>https://github.com/gregbny/airplay-router/pkgs/container/airplay-router</Registry>
+  <Network>br0</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/gregbny/airplay-router/issues</Support>
+  <Project>https://github.com/gregbny/airplay-router</Project>
+  <Overview>Optional: Plexamp without a screen, played through airplay-router. Plexamp is downloaded from Plex at the first start.</Overview>
+  <Category>MediaServer:Music</Category>
+  <WebUI>http://[IP]:[PORT:32500]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/gregbny/airplay-router/dev/unraid/airplay-router-plexamp.xml</TemplateURL>
+  <Config Name="Router address" Target="ROUTER" Default="" Mode="" Description="IP address of the airplay-router container (the receiver, not the sender)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Player name" Target="PLEXAMP_PLAYER_NAME" Default="Maison" Mode="" Description="Name shown in Plexamp." Type="Variable" Display="always" Required="true" Mask="false">Maison</Config>
+  <Config Name="Claim token" Target="PLEXAMP_CLAIM_TOKEN" Default="" Mode="" Description="From https://www.plex.tv/claim, valid for 4 minutes: get it just before the first start. Not needed later." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Plexamp version" Target="PLEXAMP_VERSION" Default="" Mode="" Description="Empty: the first one that was installed. 'latest' or a number such as 4.13.2 to change it." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/airplay-router-plexamp" Mode="rw" Description="Plexamp itself and its settings." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/airplay-router-plexamp</Config>
+</Container>

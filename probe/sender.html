@@ -16,6 +16,9 @@ section { background:var(--card); border-radius:14px; padding:16px; margin-top:1
 label { display:flex; align-items:center; gap:10px; min-height:32px; } .name { font-weight:600; font-size:17px; }
 .more { padding-left:30px; } input[type=checkbox] { width:20px; height:20px; margin:0; }
 input[type=number] { width:90px; font:inherit; padding:6px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:inherit; }
+select, button, input[type=text] { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:inherit; } button { cursor:pointer; }
+input[type=range] { flex:1; min-width:120px; } .band { min-height:30px; font-size:14px; } .band span { width:92px; } .band output { width:56px; text-align:right; font-variant-numeric:tabular-nums; }
+h2 { font-size:17px; margin:0 0 10px; } .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; } summary { cursor:pointer; } details.more { padding-top:4px; }
 a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:260px; overflow:auto; }
 </style>
 </head>
@@ -24,19 +27,36 @@ a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-si
   <h1 data-t="title"></h1>
   <p class="soft"><span data-t="intro"></span> <span id="version"></span></p>
   <section><p id="status" role="status"></p><div id="speakers"></div></section>
-  <section><p class="soft" data-t="help"></p><p><a href="/calibration" data-t="calibration"></a></p><a href="/report.txt" target="_blank" data-t="report"></a></section>
+  <section>
+    <label class="name"><input type="checkbox" id="sound"><span data-t="sound"></span></label>
+    <p class="soft" data-t="soundHelp"></p>
+    <div id="eq"></div>
+  </section>
+  <section>
+    <h2 data-t="profiles"></h2>
+    <div class="row" id="profiles"></div>
+    <div class="row"><input type="text" id="profile" maxlength="40"><button id="save" data-t="save"></button></div>
+    <p class="soft" style="margin-top:10px" data-t="profilesHelp"></p>
+  </section>
+  <section><p class="soft" data-t="help"></p><p><a href="/calibration" data-t="calibration"></a></p><p id="receiver" hidden><a data-t="receiver"></a></p><a href="/report.txt" target="_blank" data-t="report"></a></section>
   <section><details><summary data-t="log"></summary><pre id="log"></pre></details></section>
 </main>
 <script>
 const T = {
   en: { title:"Relay speakers", intro:"What the virtual speaker receives is played here, in sync.", follow:"Follows the sender's volume",
     buffered:"Instant pause (buffered audio, experimental)", refused:"refused by this speaker, normal mode in use",
-    offset:"Delay (ms, + = later, the speaker reconnects)", channel:"Channel", both:"Stereo", left:"Left only", right:"Right only", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
+    offset:"Delay (ms, + = later, the speaker reconnects)", channel:"Channel", both:"Stereo", left:"Left only", right:"Right only", swapped:"Left and right swapped", mono:"Mono (voices to the front)", ambience:"Ambience (without what is in the middle)",
+    more:"Settings", level:"Level", bands:["Bass", "Low mids", "Mids", "High mids", "Treble"], sound:"Levels and equalizer",
+    soundHelp:"Off: the sound goes through untouched. Turning it on reconnects the speakers for about 3 seconds, after that everything is heard at once. It adds no delay.",
+    profiles:"Profiles", save:"Save", name:"Living room, evening…", profilesHelp:"A profile keeps the chosen speakers and all their settings, delays included.", none_saved:"None yet.", remove:"Delete this profile?", receiver:"What is playing, and the sources", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
     late:"late chunks", help:"Untick the volume for a speaker that something else drives, such as a WiiM with wiim-volsync.",
     calibration:"Calibrate the delays with a microphone", report:"Full report", log:"Log", offline:"The container doesn't answer." },
   fr: { title:"Enceintes du relais", intro:"Ce que reçoit l'enceinte virtuelle est joué ici, en synchro.", follow:"Suit le volume de l'émetteur",
     buffered:"Pause immédiate (audio buffered, à l'essai)", refused:"refusé par cette enceinte, mode normal utilisé",
-    offset:"Délai (ms, + = plus tard, l'enceinte se reconnecte)", channel:"Canal", both:"Stéréo", left:"Gauche seule", right:"Droite seule", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
+    offset:"Délai (ms, + = plus tard, l'enceinte se reconnecte)", channel:"Canal", both:"Stéréo", left:"Gauche seule", right:"Droite seule", swapped:"Gauche et droite inversées", mono:"Mono (voix en avant)", ambience:"Ambiance (sans ce qui est au centre)",
+    more:"Réglages", level:"Niveau", bands:["Graves", "Bas-médiums", "Médiums", "Hauts-médiums", "Aigus"], sound:"Niveaux et égaliseur",
+    soundHelp:"Désactivé : le son passe intact. L'activer reconnecte les enceintes pendant environ 3 secondes, ensuite tout s'entend aussitôt. Aucun délai ajouté.",
+    profiles:"Profils", save:"Enregistrer", name:"Salon, soirée…", profilesHelp:"Un profil garde les enceintes choisies et tous leurs réglages, délais compris.", none_saved:"Aucun pour l'instant.", remove:"Supprimer ce profil ?", receiver:"Ce qui joue, et les sources", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
     late:"blocs en retard", help:"Décoche le volume pour une enceinte pilotée par autre chose, comme un WiiM avec wiim-volsync.",
     calibration:"Calibrer les délais avec un micro", report:"Rapport complet", log:"Journal", offline:"Le conteneur ne répond pas." },
 };
@@ -45,8 +65,8 @@ document.documentElement.lang = lang;
 document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
 let shown = "";
 const timers = {};
-async function change(values) {
-  const r = await fetch("/api/speaker", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(values) });
+async function change(values, path = "/api/speaker") {
+  const r = await fetch(path, { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(values) });
   shown = ""; if (r.ok) show(await r.json());
 }
 function field(type, text, className) {
@@ -54,6 +74,25 @@ function field(type, text, className) {
   input.type = type; span.textContent = text; label.className = className;
   label.append(...(type == "checkbox" ? [input, span] : [span, input]));
   return [label, input];
+}
+const later = (key, action, wait = 300) => { clearTimeout(timers[key]); timers[key] = setTimeout(action, wait); };
+const open = new Set();
+const dB = v => `${v > 0 ? "+" : ""}${Number(v).toLocaleString(lang)} dB`;
+// Sliders: heard while they move, so sent as they do
+function slider(text, value, min, max, key, send) {
+  const label = document.createElement("label"), name = document.createElement("span"), input = document.createElement("input"), out = document.createElement("output");
+  label.className = "band"; name.textContent = text; input.type = "range"; input.min = min; input.max = max; input.step = 0.5; input.value = value; out.textContent = dB(value);
+  input.oninput = () => { out.textContent = dB(input.value); later(key, () => send(Number(input.value))); };
+  label.append(name, input, out);
+  return [label, input];
+}
+function equalizer(eq, key, send) {
+  const inputs = [], rows = t.bands.map((name, i) => {
+    const [row, input] = slider(name, eq[i], -12, 12, key, () => send(inputs.map(x => Number(x.value))));
+    inputs.push(input);
+    return row;
+  });
+  return rows;
 }
 function speaker(s) {
   const div = document.createElement("div"); div.className = "speaker";
@@ -66,17 +105,40 @@ function speaker(s) {
   // The speaker reconnects at each change: wait for the last click on the arrows
   o.onchange = () => { clearTimeout(timers[s.id]); timers[s.id] = setTimeout(() => change({ id:s.id, offset_ms:Math.round(Number(o.value)) }), 1000); };
   const channel = document.createElement("label"), c = document.createElement("select"); channel.className = "more";
-  c.append(...["both", "left", "right"].map(v => new Option(t[v], v))); c.value = s.channel;
+  c.append(...["both", "left", "right", "swapped", "mono", "ambience"].map(v => new Option(t[v], v))); c.value = s.channel;
   c.onchange = () => change({ id:s.id, channel:c.value });
   channel.append(t.channel + " ", c);
-  div.append(name, follow, buffered, channel, offset);
+  const more = document.createElement("details"), summary = document.createElement("summary"); more.className = "more"; summary.textContent = t.more;
+  more.open = open.has(s.id); more.ontoggle = () => more.open ? open.add(s.id) : open.delete(s.id);
+  more.append(summary, ...[follow, buffered, channel, offset].map(e => (e.classList.remove("more"), e)));
+  if (sound) more.append(slider(t.level, s.level, -24, 0, "level" + s.id, v => change({ id:s.id, level:v }))[0], ...equalizer(s.eq, "eq" + s.id, eq => change({ id:s.id, eq })));
+  div.append(name, more);
   return div;
 }
+let sound = false, shownSound = "", shownProfiles = "";
+$("profile").placeholder = t.name;
+$("sound").onchange = () => change({ on:$("sound").checked }, "/api/sound");
+$("save").onclick = async () => { if ($("profile").value.trim()) { await change({ action:"save", name:$("profile").value }, "/api/profile"); $("profile").value = ""; } };
+function profile(name) {
+  const span = document.createElement("span"), use = document.createElement("button"), remove = document.createElement("button");
+  use.textContent = name; use.onclick = () => change({ action:"apply", name }, "/api/profile");
+  remove.textContent = "×"; remove.ariaLabel = t.remove; remove.onclick = () => confirm(t.remove) && change({ action:"delete", name }, "/api/profile");
+  span.append(use, " ", remove);
+  return span;
+}
 function show(s) {
+  sound = s.sound; $("sound").checked = sound;
+  const busy = document.activeElement?.type == "range";
+  if (!busy && shownSound != JSON.stringify([s.sound, s.eq])) {
+    shownSound = JSON.stringify([s.sound, s.eq]);
+    $("eq").replaceChildren(...(sound ? equalizer(s.eq, "eq", eq => change({ eq }, "/api/sound")) : []));
+  }
+  if (shownProfiles != JSON.stringify(s.profiles) + "!") { shownProfiles = JSON.stringify(s.profiles) + "!"; $("profiles").replaceChildren(...(s.profiles.length ? s.profiles.map(profile) : [t.none_saved])); }
+  $("receiver").hidden = !s.receiver; $("receiver").firstChild.href = `http://${s.receiver}:8091/`;
   $("version").textContent = `(${s.version})`;
   $("status").textContent = !s.speakers ? t.starting : s.playing ? `${t.playing}${s.late ? ` · ${s.late} ${t.late}` : ""}` : t.idle;
-  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.buffered, x.refused, x.offset_ms, x.channel]));
-  if (key != shown && !/number|select/.test(document.activeElement?.type)) {
+  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.buffered, x.refused, x.offset_ms, x.channel, x.level, x.eq])) + sound;
+  if (key != shown && !/number|select|range/.test(document.activeElement?.type)) {
     shown = key;
     $("speakers").replaceChildren(...(s.speakers?.length ? s.speakers.map(speaker) : [s.speakers ? t.none : ""]));
   }

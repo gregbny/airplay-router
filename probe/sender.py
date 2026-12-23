@@ -362,7 +362,7 @@ class Sender:
         return {"version": app.VERSION, "speakers": self.speakers(), "playing": r.fd is not None,
                 "lead_ms": r.lead_ms, "written": r.written, "late": r.late, "volume": self.volume,
                 "sound": self.sound, "eq": self.eq, "profiles": sorted(self.profiles),
-                "calibration": self.calibration, "now_ns": time.monotonic_ns(),
+                "receiver": self.receiver.peer, "calibration": self.calibration, "now_ns": time.monotonic_ns(),
                 "log": list(self.log)[-60:]}
 
     def report(self):

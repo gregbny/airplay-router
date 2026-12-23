@@ -304,7 +304,7 @@ class Receiver:
         self.blocked_until = 0
         self.log = log
         self.fd = None
-        self.connection = None
+        self.connection = self.peer = None
         self.lock = threading.Lock()
         self.idle_at = 0
         self.head = None  # play time of what comes after the last record written, None if closed
@@ -326,6 +326,7 @@ class Receiver:
     def accept(self, server):
         while True:
             connection, address = server.accept()
+            self.peer = address[0]
             self.log("relay", f"receiver connected from {address[0]}")
             try:
                 with connection, connection.makefile("rb") as stream:

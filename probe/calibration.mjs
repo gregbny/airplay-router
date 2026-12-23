@@ -138,3 +138,12 @@ export function compare(speakers, reference) {
 
 // The delay setting that brings a speaker in time with the reference: positive is later
 export const correction = (offset, delay) => Math.round(offset - delay);
+
+// The level settings (dB) that bring them all down to the quietest, null where it isn't known.
+// The test sounds don't go through the settings in use, so these replace them.
+export function levels(compared) {
+  const known = compared.filter(one => !one.error && one.level !== null).map(one => one.level);
+  if (known.length < 2 || known.length < compared.length) return null;
+  const quietest = Math.min(...known);
+  return compared.map(one => Math.max(-24, Math.round((quietest - one.level) * 2) / 2));
+}

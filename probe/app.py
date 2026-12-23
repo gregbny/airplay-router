@@ -362,6 +362,8 @@ class Probe:
         elif event["ev"] in ("now", "artwork"):  # not in the log: it is nobody's business
             if self.router:
                 self.router.airplay_source.event(event["ev"], event.get("values"))
+            elif os.environ.get("PROBE_LOG_TITLES"):  # for the tests
+                self.add_log("event", json.dumps(event, ensure_ascii=False))
             return
         kind, connection = event["ev"], event["conn"]
         if self.router and self.current and self.current.connection == connection:
@@ -475,6 +477,7 @@ class Probe:
                 "announced": self.announced,
                 "label": self.label,
                 "relay": bool(self.router),
+                "sender": SENDER,
                 "spotify": self.spotify,
                 "plexamp": bool(self.router and "plexamp" in self.router.sources and self.router.sources["plexamp"].address),
                 "playing": self.now(),

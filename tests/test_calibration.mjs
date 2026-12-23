@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { compare, correction, listen } from "../probe/calibration.mjs";
+import { compare, correction, levels, listen } from "../probe/calibration.mjs";
 
 const python = code => execFileSync("python3", ["-c", `import json, sys; sys.path.insert(0, sys.argv[1]); import calibration as c; ${code}`,
   fileURLToPath(new URL("../probe", import.meta.url))], { maxBuffer: 1 << 26 });
@@ -107,4 +107,10 @@ test("too loud for the microphone: a delay but no level", () => {
 test("the correction", () => {
   assert.equal(correction(0, 12.4), -12);  // heard too late: play earlier
   assert.equal(correction(-30, -12.4), -18);
+});
+
+test("the levels", () => {
+  assert.deepEqual(levels([{ level: 0 }, { level: 6.2 }, { level: -3.1 }]), [-3, -9.5, 0]);  // the quietest sets it
+  assert.equal(levels([{ level: 0 }, { error: "silent" }]), null);  // half a balance is none
+  assert.equal(levels([{ level: 0 }, { level: null }]), null);
 });

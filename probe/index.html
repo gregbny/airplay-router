@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AirPlay router: lead time</title>
+<title>AirPlay router</title>
 <style>
 :root { color-scheme: light dark; --bg:#f5f5f7; --card:#fff; --text:#1d1d1f; --soft:#6e6e73; --line:#d2d2d7;
   --good:#1a7f37; --tight:#9a6700; --bad:#cf222e; --accent:#0066cc; }
@@ -25,13 +25,33 @@ button, .button { font:inherit; padding:9px 14px; border:1px solid var(--line); 
 button[aria-pressed=true] { background:var(--accent); border-color:var(--accent); color:#fff; }
 .session { border-top:1px solid var(--line); padding:10px 0; } .session:first-child { border:0; }
 .row { display:flex; justify-content:space-between; gap:12px; font-weight:600; }
+.now { display:flex; gap:14px; align-items:center; } .now img { width:96px; height:96px; border-radius:10px; object-fit:cover; background:var(--line); }
+.now strong { display:block; font-size:18px; overflow-wrap:anywhere; } .source { display:flex; align-items:center; gap:10px; min-height:36px; font-weight:400; margin:0; }
+.source input { width:20px; height:20px; margin:0; } summary { cursor:pointer; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:260px; overflow:auto; margin:10px 0 0; }
 </style>
 </head>
 <body>
 <main>
-  <h1 data-t="title"></h1>
-  <p class="soft"><span data-t="intro"></span> <strong id="name"></strong> <span id="version"></span></p>
+  <h1 id="title"></h1>
+  <p class="soft"><span id="intro"></span> <strong id="name"></strong> <span id="version"></span></p>
+  <div id="relay" hidden>
+    <section>
+      <div class="now"><img id="art" alt="" hidden><div><strong id="track"></strong><span id="artist"></span><div class="soft" id="from"></div></div></div>
+      <div class="choices" style="margin:12px 0 0" id="controls">
+        <button data-a="previous" data-t="previous"></button><button data-a="play_pause" data-t="playPause"></button><button data-a="next" data-t="next"></button>
+      </div>
+    </section>
+    <section>
+      <h2 data-t="sources"></h2>
+      <p class="source">✓ AirPlay</p>
+      <label class="source"><input type="checkbox" id="spotify"><span data-t="spotify"></span></label>
+      <p class="source" id="plexamp"></p>
+      <p class="soft" data-t="sourcesHelp"></p>
+      <a class="button" id="speakers" data-t="speakers"></a>
+    </section>
+  </div>
+  <details id="measure" style="margin-top:20px"><summary data-t="measure"></summary>
   <section aria-live="off">
     <h2 data-t="now"></h2>
     <div class="big" id="lead">–</div>
@@ -56,11 +76,16 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:2
       <button id="clear" data-t="clear"></button>
     </div>
   </section>
+  </details>
   <section><details><summary data-t="log"></summary><pre id="log"></pre></details></section>
 </main>
 <script>
 const T = {
   en: { title:"How far ahead does the audio arrive?", intro:"This test speaker plays nothing. Choose it as the AirPlay output:",
+    titleRelay:"What comes in", introRelay:"Choose this output in your app:", previous:"Previous", playPause:"Play / pause", next:"Next",
+    sources:"Sources", spotify:"Spotify Connect (Premium)", plexampOn:"✓ Plexamp connected", plexampOff:"– Plexamp: its container isn't connected",
+    sourcesHelp:"The last one that starts is heard, the others are paused. Only AirPlay keeps the picture in sync.", speakers:"Speakers, sound and profiles", measure:"AirPlay measurements",
+    nothing:"Nothing is playing.", untitled:"Sound without a title", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", plexamp:"Plexamp" },
     now:"Current stream", idle:"No audio at the moment.", label:"What are you testing?",
     labelHelp:"Fill this in before you select the speaker. The name goes to the next stream.",
     noplay:"Stream open, but the order to play never arrived.", stuck:"Nothing playable: the audio is dated too far ahead.", early:"dated too far ahead", gaps:"holes", cut:"connection cut",
@@ -71,6 +96,10 @@ const T = {
     wait:"Measuring…", good:"Enough lead for a relay in sync.", tight:"Tight: wired speakers only, probably.",
     bad:"Not enough lead: the picture would be early.", says:"announced", offline:"The container doesn't answer." },
   fr: { title:"Avec quelle avance le son arrive-t-il ?", intro:"Cette enceinte de test ne joue aucun son. Choisis-la comme sortie AirPlay :",
+    titleRelay:"Ce qui entre", introRelay:"Choisis cette sortie dans ton app :", previous:"Précédent", playPause:"Lecture / pause", next:"Suivant",
+    sources:"Sources", spotify:"Spotify Connect (Premium)", plexampOn:"✓ Plexamp connecté", plexampOff:"– Plexamp : son conteneur n'est pas connecté",
+    sourcesHelp:"La dernière lancée s'entend, les autres sont mises en pause. Seul AirPlay garde l'image et le son synchro.", speakers:"Enceintes, son et profils", measure:"Mesures AirPlay",
+    nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", plexamp:"Plexamp" },
     now:"Flux en cours", idle:"Pas de son pour le moment.", label:"Que testes-tu ?",
     labelHelp:"À remplir avant de choisir l'enceinte. Le nom est donné au prochain flux.",
     noplay:"Flux ouvert, mais l'ordre de lecture n'est jamais arrivé.", stuck:"Rien de jouable : le son est daté trop loin dans le futur.", early:"daté trop en avance", gaps:"trous", cut:"connexion coupée",
@@ -97,6 +126,8 @@ for (const v of [0, 300, 500, 1000, 2000]) {
   $("choices").append(b);
 }
 $("label").onchange = () => post("/api/settings", { label:$("label").value });
+document.querySelectorAll("#controls button").forEach(b => b.onclick = () => post("/api/control", { action:b.dataset.a }));
+$("spotify").onchange = () => post("/api/inputs", { spotify:$("spotify").checked });
 $("clear").onclick = () => confirm(t.confirm) && post("/api/clear", {});
 
 function line(s) {
@@ -115,7 +146,27 @@ function line(s) {
   div.append(row, info);
   return div;
 }
+let relay = null;
+function showRelay(s) {
+  if (relay !== s.relay) {  // at the first answer
+    relay = s.relay;
+    $("relay").hidden = !relay; $("measure").open = !relay;
+    $("title").textContent = relay ? t.titleRelay : t.title; $("intro").textContent = relay ? t.introRelay : t.intro;
+  }
+  if (!relay) return;
+  const p = s.playing, on = p.state != "idle";
+  $("track").textContent = on ? p.title || t.untitled : t.nothing;
+  $("artist").textContent = on ? [p.artist, p.album].filter(Boolean).join(" · ") : "";
+  $("from").textContent = on ? t.sourceNames[p.source] : "";
+  $("controls").hidden = !on;
+  if (p.artwork && $("art").getAttribute("src") != p.artwork) $("art").src = p.artwork;
+  $("art").hidden = !p.artwork;
+  $("spotify").checked = s.spotify;
+  $("plexamp").textContent = s.plexamp ? t.plexampOn : t.plexampOff;
+  $("speakers").href = s.sender.includes(":") ? `http://${s.sender}/` : `http://${s.sender}:8091/`;
+}
 function show(s) {
+  showRelay(s);
   $("name").textContent = s.name; $("version").textContent = `(${s.version})`;
   if (document.activeElement !== $("label")) $("label").value = s.label;
   document.querySelectorAll("#choices button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v == s.announced));
