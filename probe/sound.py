@@ -1,4 +1,4 @@
-"""What each speaker does with the sound: channels, level, equalizer.
+"""What each speaker does with the sound: delay, channels, level, equalizer.
 
 Gives the numbers our patched OwnTone applies (see sound_apply() in patches/). Standard library only.
 """
@@ -55,7 +55,7 @@ def peak(coefficients):
 
 
 def plan(speakers, eq=FLAT):
-    """{id: {channel, level, eq}} -> {id: text of its file}. What would clip lowers all the speakers
+    """{id: {delay in ms, channel, level, eq}} -> {id: text of its file}. What would clip lowers all the speakers
     alike, so that they keep their balance."""
     chains = {i: filters(s["eq"], eq) for i, s in speakers.items()}
     over = max([0, *(peak(chains[i]) + s["level"] for i, s in speakers.items() if chains[i])])
@@ -63,7 +63,7 @@ def plan(speakers, eq=FLAT):
     for i, s in speakers.items():
         scale = 10 ** ((s["level"] - over) / 20)
         rows = [[x * scale for x in CHANNELS[s["channel"]]], *chains[i]]
-        files[i] = "".join(" ".join(f"{x:.12g}" for x in row) + "\n" for row in rows)
+        files[i] = f"{round(s['delay'] * RATE / 1000)} " + "".join(" ".join(f"{x:.12g}" for x in row) + "\n" for row in rows)
     return files
 
 

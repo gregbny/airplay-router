@@ -165,6 +165,49 @@ class ProbeTest(unittest.TestCase):
             self.probe.event({**event, "conn": 2})
         self.assertEqual(Forwarder.calls[2:], [True, False, "cut"])
 
+    def router(self, ends_soon=False):
+        class Router:
+            calls = []
+            airplay_source = type("Source", (), {"event": lambda *_: None, "ends_soon": lambda *_: ends_soon})()
+            sources = {}
+            now = staticmethod(lambda: None)
+
+            def airplay(self, order, value=None):
+                if order == "paused":
+                    self.calls.append(value)
+
+        self.probe.router = Router()
+        return Router.calls
+
+    def test_the_pause_told_by_the_mediaremote_session(self):
+        calls = self.router()
+        self.stream([2000.0])
+        for player, state in ((7, 2), (7, 1), (8, 2), (7, -1), (7, 2), (7, 2), (7, 1), (7, 1), (7, 3), (7, 1)):
+            self.probe.event({"ev": "mrp", "conn": 1, "type": 4, "state": state, "player": player})
+        self.probe.event({"ev": "mrp", "conn": 1, "type": 38, "state": -1, "player": 0})
+        self.probe.event({"ev": "mrp", "conn": 2, "type": 4, "state": 2, "player": 7})
+        self.assertEqual(calls, [True, False])
+        self.stream([2000.0], kind=103)  # it has its own orders
+        for state in (1, 2):
+            self.probe.event({"ev": "mrp", "conn": 1, "type": 4, "state": state, "player": 7})
+        self.assertEqual(calls, [True, False])
+
+    def test_the_pause_heard_as_a_silence(self):
+        def sound(*peaks):
+            for peak, packets in peaks:
+                for _ in range(packets):
+                    self.probe.event({"ev": "packet", "conn": 1, "type": 96, "lead": 2000.0, "peak": peak})
+        stop, fade = ((9000, 60), (0, 100)), ((9000, 60), (900, 6), (50, 7), (0, 100))
+        for on, ends_soon, peaks, expected in ((False, False, stop, []), (True, False, stop, [True]), (True, False, fade, []),
+                                               (True, True, stop, []), (True, False, ((9000, 60), (0, 20), (9000, 60)), []),
+                                               (True, False, stop + stop, [True, True])):
+            calls = self.router(ends_soon)
+            self.probe.silence = on
+            self.stream([2000.0])
+            sound(*peaks)
+            self.assertEqual(calls, expected, (on, ends_soon, peaks))
+        self.assertIn("taken for a pause", self.probe.report())
+
     def test_sender_details_and_latency(self):
         self.probe.event({"ev": "sender", "conn": 1, "values": {"model": "Mac"}})
         self.stream([500.0])

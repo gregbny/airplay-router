@@ -44,6 +44,11 @@ TIGHT_MS = 300
 START_SECONDS = 2  # a start that has not built up its lead by then never will
 GAP_SECONDS = 1  # longer than this without a packet while playing is a hole in the stream
 EARLY_MS = 7000  # after a pause, a lead of just under 6 seconds is normal
+# A pause as heard in a realtime stream: this long without any sound, right after a loud one. A song
+# that ends fades first, and its end is known.
+SILENCE_SECONDS = 0.2
+SILENCE_AFTER = 600  # peak, of 32767, in the 50 ms before
+TRACK_END_SECONDS = 6
 JUMP_MS = 500  # a lead that changes by more than this from one packet to the next is odd
 
 # Avahi claims the reverse name of its address for itself alone, so two of them (the host's and
@@ -170,6 +175,31 @@ class Wire:
         threading.Thread(target=loop, daemon=True).start()
 
 
+class Silence:
+    """Finds where the sound of a realtime stream stops at once, as it arrives: 2 s before it is heard."""
+
+    def __init__(self):
+        self.peaks = deque(maxlen=60)  # (time, peak) of the last sounds
+        self.since = None
+        self.told = False
+
+    def packet(self, peak, now):
+        """The peaks before the silence, by 50 ms, when there has just been enough of it, or None."""
+        if peak:
+            self.peaks.append((now, peak))
+            self.since, self.told = None, False
+            return None
+        if self.since is None:
+            self.since = now
+        if self.told or now - self.since < SILENCE_SECONDS or not self.peaks:
+            return None
+        self.told = True
+        end = self.peaks[-1][0]
+        before = [max((p for at, p in self.peaks if i * 0.05 <= end - at < (i + 1) * 0.05), default=0) for i in range(6)]
+        self.peaks.clear()
+        return before[::-1]
+
+
 class Session:
     """One stream from one sender, from its SETUP to the next one."""
 
@@ -198,6 +228,9 @@ class Session:
         self.play_time = None  # start of play, on the probe's clock; None when paused
         self.packet_time = None  # last packet since then
         self.played = False
+        self.silence = Silence()
+        self.players = {}  # what the source's MediaRemote messages say: app -> its playback state
+        self.paused = False  # as these messages say, for a realtime stream
         self.silent = stream_type == 103  # a buffered stream that never got the order to play
 
     def play(self, now):
@@ -312,6 +345,7 @@ class Probe:
         self.spotify = False  # Spotify Connect is on
         self.ear = ear.Ear(os.environ.get("PLEX_URL", "").strip(), os.environ.get("PLEX_TOKEN", "").strip(), self.add_log)
         self.films = False  # recognise the films, without changing the sound
+        self.silence = False  # a realtime stream that goes silent at once is paused
         self.services = None
         self.load()
         self.write_latency()
@@ -319,7 +353,7 @@ class Probe:
     def load(self):
         try:
             saved = json.loads(self.inputs_file.read_text())
-            self.spotify, self.films = saved.get("spotify") is True, saved.get("films") is True
+            self.spotify, self.films, self.silence = (saved.get(k) is True for k in ("spotify", "films", "silence"))
         except (OSError, ValueError, AttributeError):
             pass
         try:
@@ -334,7 +368,7 @@ class Probe:
 
     def save(self):
         sessions = self.all_sessions()
-        self.inputs_file.write_text(json.dumps({"spotify": self.spotify, "films": self.films}))
+        self.inputs_file.write_text(json.dumps({"spotify": self.spotify, "films": self.films, "silence": self.silence}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
             json.dumps({"announced": self.announced, "label": self.label, "sessions": sessions})
@@ -378,6 +412,9 @@ class Probe:
         with self.lock:
             if kind == "command" and event["state"] in (1, 2, 3):
                 self.playback_state(connection, event["state"])
+            if (kind == "mrp" and event["type"] == 4 and event["state"] > 0  # some only tell the title
+                    and self.current and self.current.connection == connection):
+                self.player_state(event["player"], event["state"])
             if kind == "packet":
                 if self.current and self.current.connection == connection:
                     now = self.clock()
@@ -386,6 +423,8 @@ class Probe:
                         if oddity:
                             self.add_log("probe", f"#{self.current.number}: {oddity}")
                     self.current.packet(event["lead"], now)
+                    if self.current.type == 96 and event.get("peak", -1) >= 0:
+                        self.heard(event["peak"], now)
                 return
             if kind == "sender":
                 self.senders = {connection: event["values"]}
@@ -425,6 +464,33 @@ class Probe:
         if self.router and c and c.connection == connection and c.type == 96:
             self.router.airplay("paused", state != 1)
 
+    def player_state(self, player, state):
+        """The same from the MediaRemote session. It tells the state of each app of the source, and
+        may repeat it: only the pause of one that was playing counts."""
+        c = self.current
+        before, c.players[player] = c.players.get(player), state
+        if not self.router or c.type != 96 or state == before:
+            return
+        if state == 2 and before == 1:
+            c.paused = True
+            self.add_log("probe", "the source says that it pauses")
+            self.router.airplay("paused", True)
+        elif state == 1 and c.paused:
+            c.paused = False
+            self.router.airplay("paused", False)
+
+    def heard(self, peak, now):
+        c = self.current
+        before = c.silence.packet(peak, now)
+        if not before or c.paused:
+            return
+        # Not when the messages work: they are sure
+        pause = (self.silence and self.router and before[-1] >= SILENCE_AFTER and 2 not in c.players.values()
+                 and not self.router.airplay_source.ends_soon(TRACK_END_SECONDS))
+        self.add_log("probe", f"#{c.number}: silence after {before}{', taken for a pause' if pause else ''}")
+        if pause:
+            self.router.airplay("paused", True)
+
     def settings(self, values):
         with self.lock:
             if "announced" in values:
@@ -448,10 +514,11 @@ class Probe:
             self.clear()
         elif path == "/api/control" and self.router:
             self.router.control(values.get("action"))
-        elif path == "/api/inputs" and self.router and any(type(values.get(k)) is bool for k in ("spotify", "films")):
+        elif path == "/api/inputs" and self.router and any(type(values.get(k)) is bool for k in ("spotify", "films", "silence")):
             with self.lock:
-                self.spotify, self.films = [values[k] if type(values.get(k)) is bool else old
-                                            for k, old in (("spotify", self.spotify), ("films", self.films))]
+                for k in ("spotify", "films", "silence"):
+                    if type(values.get(k)) is bool:
+                        setattr(self, k, values[k])
                 self.save()
             self.services.switch("spotify", self.spotify)
             self.ear.switch(self.films)
@@ -487,6 +554,7 @@ class Probe:
                 "spotify": self.spotify,
                 "caldera": bool(self.router and "caldera" in self.router.sources and self.router.sources["caldera"].address),
                 "films": self.ear.state(),
+                "silence": self.silence,
                 "playing": self.now(),
                 "now": time.time(),
                 "sessions": self.all_sessions(),

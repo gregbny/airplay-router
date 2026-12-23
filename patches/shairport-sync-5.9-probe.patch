@@ -1,5 +1,5 @@
 diff --git a/Makefile.am b/Makefile.am
-index 72f83c8b..3cef59b3 100644
+index 72f83c8..3cef59b 100644
 --- a/Makefile.am
 +++ b/Makefile.am
 @@ -35,7 +35,7 @@ noinst_LIBRARIES =
@@ -12,7 +12,7 @@ index 72f83c8b..3cef59b3 100644
    rtsp.c \
    mdns/mdns.c mdns/mdns_record.c mdns/mdns_record_set.c mdns/mdns_registry.c mdns/mdns_services.c \
 diff --git a/ap2_buffered_audio_processor.c b/ap2_buffered_audio_processor.c
-index 9d79a5a6..cf334dd0 100644
+index 9d79a5a..cf334dd 100644
 --- a/ap2_buffered_audio_processor.c
 +++ b/ap2_buffered_audio_processor.c
 @@ -24,6 +24,7 @@
@@ -42,8 +42,53 @@ index 9d79a5a6..cf334dd0 100644
              }
              usleep(((1000000 * conn->frames_per_packet) / conn->input_rate) *
                     2); // wait for approximately the length of two packets
+diff --git a/ap2_event_receiver.c b/ap2_event_receiver.c
+index b51809f..93d89ef 100644
+--- a/ap2_event_receiver.c
++++ b/ap2_event_receiver.c
+@@ -24,6 +24,7 @@
+  * OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include "probe.h"
+ #include "ap2_event_receiver.h"
+ #include "common.h"
+ #include "player.h"
+@@ -236,7 +237,11 @@ void *ap2_event_receiver(void *arg) {
+         usleep(100000); // a cancellation point
+       for (int i = 0; i < SESSION_CREATE_DELAY_AFTER_RECORD_DS; i++)
+         usleep(100000);
+-      mrp_relay_send_session_create(conn);
++      // a source that doesn't answer must not hold the event channel for ever
++      struct timeval limit = {3, 0};
++      setsockopt(conn->event_channel_fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
++      probe_event("{\"ev\":\"mrp_session\",\"conn\":%d,\"taken\":%s}", conn->connection_number,
++                  mrp_relay_send_session_create(conn) > 0 ? "true" : "false");
+     }
+ #endif
+ 
+diff --git a/mrp/mrp_relay.c b/mrp/mrp_relay.c
+index 44cffa2..de61404 100644
+--- a/mrp/mrp_relay.c
++++ b/mrp/mrp_relay.c
+@@ -41,6 +41,7 @@
+ // nothing.
+ 
+ #include "mrp_relay.h"
++#include "probe.h"
+ #include "ap2_event_receiver.h"
+ #include "common.h"
+ #include "utilities/general_utilities.h"
+@@ -751,6 +752,7 @@ void mrp_relay_handle_sender_command(rtsp_conn_info *conn, rtsp_message *req,
+       }
+     pthread_mutex_unlock(&pt_mutex);
+     if (!found) {
++      probe_mrp(conn->connection_number, data, length);
+       debug_conn(3, conn, "MRP: a message from the source for unknown stream %d.", sender_stream);
+       log_relayed(conn, 0, 0, sender_stream, data, length);
+     }
 diff --git a/pair_ap/pair_homekit.c b/pair_ap/pair_homekit.c
-index eaa7c8f5..d034bb40 100644
+index eaa7c8f..d034bb4 100644
 --- a/pair_ap/pair_homekit.c
 +++ b/pair_ap/pair_homekit.c
 @@ -571,7 +571,10 @@ srp_create_salted_verification_key(enum hash_alg alg,
@@ -58,24 +103,62 @@ index eaa7c8f5..d034bb40 100644
  #ifdef DEBUG_PAIR
    bnum_dump("Random value of s:\n", s);
  #endif
+diff --git a/player.c b/player.c
+index c103822..7bbb2a9 100644
+--- a/player.c
++++ b/player.c
+@@ -1490,6 +1490,24 @@ void clear_buffers_from(rtsp_conn_info *conn, seq_t from_here) {
+ #endif
+ 
+ 
++#ifdef CONFIG_FFMPEG
++// airplay-router: a realtime sender doesn't always say that it pauses, but it then sends silence
++static int probe_peak(const AVFrame *frame) {
++  int peak = 0;
++  if (frame == NULL || frame->format != AV_SAMPLE_FMT_S16P)
++    return -1;
++  for (int c = 0; c < 2 && frame->data[c] != NULL; c++) {
++    const int16_t *samples = (const int16_t *)frame->data[c];
++    for (int i = 0; i < frame->nb_samples; i++) {
++      int one = abs(samples[i]);
++      if (one > peak)
++        peak = one;
++    }
++  }
++  return peak;
++}
++#endif
++
+ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp, uint8_t *data,
+                            size_t len, int mute, int32_t timestamp_gap, rtsp_conn_info *conn,
+                            uint32_t packet_sequence) {
+@@ -1665,6 +1683,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
+ #ifdef CONFIG_FFMPEG
+         prepare_decoding_chain(conn, ALAC_44100_S16_2);
+         abuf->avframe = block_to_avframe(conn, data_to_use, len);
++        conn->probe_peak = probe_peak(abuf->avframe);
+         abuf->ssrc = ALAC_44100_S16_2;
+         if (abuf->avframe) {
+           input_packets_used = abuf->avframe->nb_samples;
 diff --git a/player.h b/player.h
-index dc1fedd1..7f8fca0d 100644
+index dc1fedd..1cb527e 100644
 --- a/player.h
 +++ b/player.h
-@@ -456,6 +456,7 @@ typedef struct {
+@@ -456,6 +456,8 @@ typedef struct {
                                 // (will be unspecified if not build for AirPlay 2)
  
  #ifdef CONFIG_AIRPLAY_2
 +  int32_t probe_sender_latency; // the last one reported by probe_event()
++  int probe_peak; // loudest sample of the last realtime packet, -1 if unknown
    uint64_record_t localTimeToAppleAbsoluteTimeOffset; // add this to get_absolute_time_in_ns to get Apple Absolute Time
    plist_t sessionPlist;
    char *airplay_gid; // UUID in the Bonjour advertisement -- if NULL, the group UUID is the same as
 diff --git a/probe.c b/probe.c
 new file mode 100644
-index 00000000..fefac7d6
+index 0000000..74e6a69
 --- /dev/null
 +++ b/probe.c
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,191 @@
 +// airplay-router: see probe.h
 +#include "probe.h"
 +#include <errno.h>
@@ -132,6 +215,37 @@ index 00000000..fefac7d6
 +  }
 +  return value > PROBE_MAX_LATENCY_MS ? PROBE_MAX_LATENCY_MS : value;
 +}
++
++#ifdef CONFIG_MRP_RELAY
++#include "mrp/mrp_protobuf.h"
++
++#define PROBE_MRP_SET_STATE 4
++#define PROBE_MRP_EXT_SET_STATE 9
++
++void probe_mrp(int connection, const uint8_t *data, size_t length) {
++  size_t pos = 0;
++  uint64_t size;
++  while (pos < length && pb_read_varint(data, length, &pos, &size) == 0 && size <= length - pos) {
++    const uint8_t *message = data + pos;
++    pb_field type, body, field;
++    int state = -1; // 1 playing, 2 paused, 3 stopped, 4 interrupted, 5 seeking
++    unsigned int player = 2166136261u;
++    pos += (size_t)size;
++    if (pb_find(message, (size_t)size, 1, 0, &type) != 1)
++      continue;
++    if (type.value == PROBE_MRP_SET_STATE &&
++        pb_find(message, (size_t)size, PROBE_MRP_EXT_SET_STATE, 2, &body) == 1) {
++      if (pb_find(body.data, body.length, 6, 0, &field) == 1 && field.value < 100)
++        state = (int)field.value;
++      if (pb_find(body.data, body.length, 9, 2, &field) == 1) // which app: only told apart
++        for (size_t i = 0; i < field.length; i++)
++          player = (player ^ field.data[i]) * 16777619u;
++    }
++    probe_event("{\"ev\":\"mrp\",\"conn\":%d,\"type\":%d,\"state\":%d,\"player\":%u}", connection,
++                type.value < 1000 ? (int)type.value : 1000, state, player);
++  }
++}
++#endif
 +
 +#ifdef CONFIG_AIRPLAY_2
 +// Appends to text, always leaving it terminated. Returns 0 when there is no room.
@@ -238,12 +352,13 @@ index 00000000..fefac7d6
 +#endif
 diff --git a/probe.h b/probe.h
 new file mode 100644
-index 00000000..b436b448
+index 0000000..94e61cd
 --- /dev/null
 +++ b/probe.h
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,24 @@
 +// airplay-router: reports timing measurements to a local Unix datagram socket.
 +#pragma once
++#include <stddef.h>
 +#include <stdint.h>
 +#ifdef CONFIG_AIRPLAY_2
 +#include <plist/plist.h>
@@ -251,6 +366,10 @@ index 00000000..b436b448
 +
 +// Sends one JSON event. Never blocks; does nothing if nobody listens.
 +void probe_event(const char *format, ...) __attribute__((format(printf, 1, 2)));
++
++// Reports the MediaRemote messages (each with its length in front of it) that the source sends in the
++// session we asked it for: the type of each, and for a SET_STATE the playback state and the player.
++void probe_mrp(int connection, const uint8_t *data, size_t length);
 +
 +// Latency to announce to the sender, in ms, read from the settings file each time.
 +// 0: announce nothing, as the stock Shairport Sync does.
@@ -262,7 +381,7 @@ index 00000000..b436b448
 +void probe_plist_event(const char *type, int connection, plist_t dict, const char *const *only);
 +#endif
 diff --git a/rtp.c b/rtp.c
-index 56bb9745..24a75aec 100644
+index 56bb974..da798ed 100644
 --- a/rtp.c
 +++ b/rtp.c
 @@ -25,6 +25,7 @@
@@ -295,20 +414,21 @@ index 56bb9745..24a75aec 100644
                if (net_latency <= 0) {
                  if (conn->latency_warning_issued == 0) {
                    warn("The stream latency (%g seconds) is too short to accommodate an audio "
-@@ -1915,6 +1924,11 @@ void *rtp_realtime_audio_receiver(void *arg) {
+@@ -1915,6 +1924,12 @@ void *rtp_realtime_audio_receiver(void *arg) {
          if (1) {
            int32_t seqno = decipher_player_put_packet(packet + 2, nread - 2, conn);
            if (seqno >= 0) {
 +            uint64_t probe_time;
 +            if (frame_to_local_time(nctohl(packet + 4), &probe_time, conn) == 0)
-+              probe_event("{\"ev\":\"packet\",\"conn\":%d,\"type\":96,\"lead\":%.3f}",
++              probe_event("{\"ev\":\"packet\",\"conn\":%d,\"type\":96,\"lead\":%.3f,\"peak\":%d}",
 +                          conn->connection_number,
-+                          (int64_t)(probe_time - get_absolute_time_in_ns()) * 1E-6);
++                          (int64_t)(probe_time - get_absolute_time_in_ns()) * 1E-6,
++                          conn->probe_peak);
              if (last_seqno == -1) {
                last_seqno = seqno;
              } else {
 diff --git a/rtsp.c b/rtsp.c
-index b38a9164..1220d1d9 100644
+index b38a916..1220d1d 100644
 --- a/rtsp.c
 +++ b/rtsp.c
 @@ -49,10 +49,12 @@
@@ -640,7 +760,7 @@ index b38a9164..1220d1d9 100644
          debug_conn(1, conn,
                     "Unable to write an RTSP message response. Terminating the connection.");
 diff --git a/shairport.c b/shairport.c
-index 592c47ce..305f7975 100644
+index 592c47c..305f797 100644
 --- a/shairport.c
 +++ b/shairport.c
 @@ -2016,6 +2016,10 @@ int parse_options(int argc, char **argv) {

@@ -10,7 +10,7 @@ COPY patches/shairport-sync-5.9-probe.patch /patches/
 RUN git init -q /shairport-sync && cd /shairport-sync \
     && git fetch -q --depth 1 https://github.com/mikebrady/shairport-sync 43e54632377e80e9486aa09a9cadcc057bf50c3e \
     && git checkout -q FETCH_HEAD && git apply /patches/shairport-sync-*.patch && autoreconf -i \
-    && ./configure --sysconfdir=/etc --with-airplay-2 --with-ssl=openssl --with-avahi --with-blockaudio --without-mrp-relay \
+    && ./configure --sysconfdir=/etc --with-airplay-2 --with-ssl=openssl --with-avahi --with-blockaudio \
     && make -j"$(nproc)"
 
 FROM alpine:3.23 AS owntone

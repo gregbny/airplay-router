@@ -184,6 +184,8 @@ class SenderTest(unittest.TestCase):
                    for i, n, t in (("1", "Cuisine", "AirPlay 2"), ("2", "Salon", "AirPlay 2"),
                                    ("3", sender.app.NAME, "AirPlay 2"), ("4", "Computer", "ALSA"))]
 
+        self.outputs = outputs
+
         def ask(path, method="GET", body=None):
             if method == "GET":
                 return {"outputs": outputs}
@@ -223,12 +225,32 @@ class SenderTest(unittest.TestCase):
         self.sender.change({"id": "2", "buffered": False})
         self.assertFalse((sender.BUFFERED_DIR / "2").exists())
 
-    def test_a_new_offset_needs_a_new_connection(self):
+    def test_a_small_change_of_the_offset_needs_no_new_connection(self):
+        again = [("2", {"selected": False}), ("2", {"selected": True})]
+        delay = lambda: int((sender.SOUND_DIR / "2").read_text().split()[0])
         self.sender.change({"id": "2", "offset_ms": 0})  # the same: nothing to interrupt
-        self.assertEqual(self.puts, [("2", {"offset_ms": 0})])
-        self.puts.clear()
-        self.sender.change({"id": "2", "offset_ms": -120})
-        self.assertEqual(self.puts, [("2", {"offset_ms": -120}), ("2", {"selected": False}), ("2", {"selected": True})])
+        self.assertEqual(self.puts, [])
+        for offset, samples, puts in ((-120, -5292, again), (-120.55, -5316, []), (-96, -4234, []), (-90, -3969, again),
+                                      (-70, -3087, [])):
+            self.puts.clear()
+            self.sender.change({"id": "2", "offset_ms": offset})
+            self.assertEqual((delay(), self.puts), (samples, puts), offset)
+        self.assertEqual(sender.Sender(self.path).offsets, {"2": -70})
+        self.sender.change({"id": "2", "offset_ms": 0})
+        self.assertFalse((sender.SOUND_DIR / "2").exists())
+        self.assertRaises(ValueError, self.sender.change, {"id": "2", "offset_ms": 5000})
+
+    def test_offsets_that_owntone_had_become_ours(self):
+        self.outputs[1]["offset_ms"] = 4
+        put = self.sender.ask
+        def ask(path, method="GET", body=None):
+            if body and "offset_ms" in body:
+                self.outputs[1].update(body)
+            return put(path, method, body)
+        self.sender.ask = ask
+        for _ in range(2):
+            self.assertEqual([s["offset_ms"] for s in self.sender.speakers()], [0, 4])
+        self.assertEqual((self.puts, (sender.SOUND_DIR / "2").read_text()), ([("2", {"offset_ms": 0})], "176 1 0 0 1\n"))
 
     def test_a_speaker_may_get_one_channel(self):
         self.sender.change({"id": "1", "channel": "both"})  # as before
@@ -236,13 +258,13 @@ class SenderTest(unittest.TestCase):
         self.sender.change({"id": "1", "channel": "left"})
         self.assertEqual(self.puts, [("1", {"selected": False}), ("1", {"selected": True})])
         self.assertEqual([s["channel"] for s in self.sender.speakers()], ["left", "both"])
-        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "1 0 1 0\n")
+        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "0 1 0 1 0\n")
         (sender.SOUND_DIR / "1").unlink()  # a new container
         self.assertEqual(sender.Sender(self.path).channels, {"1": "left"})
-        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "1 0 1 0\n")
+        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "0 1 0 1 0\n")
         self.puts.clear()
         self.sender.change({"id": "1", "channel": "swapped"})  # it has its own stream: nothing to interrupt
-        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), ([], "0 1 1 0\n"))
+        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), ([], "0 0 1 1 0\n"))
         self.sender.change({"id": "1", "channel": "both"})
         self.assertFalse((sender.SOUND_DIR / "1").exists())
         self.sender.change({"id": "1", "channel": "../x"})
@@ -255,13 +277,13 @@ class SenderTest(unittest.TestCase):
         self.sender.post("/api/sound", {"on": True})
         self.assertEqual(files(), ["1", "2"])
         self.assertEqual([p[0] for p in self.puts], ["1", "1", "2", "2"])  # both connect again, only now
-        self.assertEqual((sender.SOUND_DIR / "2").read_text(), "1 0 0 1\n")
-        self.assertAlmostEqual(float((sender.SOUND_DIR / "1").read_text().split()[0]), 0.501, 3)
+        self.assertEqual((sender.SOUND_DIR / "2").read_text(), "0 1 0 0 1\n")
+        self.assertAlmostEqual(float((sender.SOUND_DIR / "1").read_text().split()[1]), 0.501, 3)
         self.puts.clear()
         self.sender.post("/api/sound", {"eq": [6, 0, 0, 0, 0]})
         rows = [(sender.SOUND_DIR / i).read_text().splitlines() for i in "12"]
         self.assertEqual(([len(r) for r in rows], self.puts), ([2, 2], []))
-        left = [float(r[0].split()[0]) for r in rows]
+        left = [float(r[0].split()[1]) for r in rows]
         self.assertAlmostEqual(left[0] / left[1], 0.501, 3)  # what avoids clipping keeps the balance
         self.assertLess(left[1], 0.52)
         for bad in ({"eq": [99, 0, 0, 0, 0]}, {"eq": [1]}):
@@ -279,6 +301,10 @@ class SenderTest(unittest.TestCase):
         self.sender.post("/api/profile", {"action": "apply", "name": "Salon"})
         self.assertEqual((self.puts, self.sender.channels, self.sender.levels), ([], {}, {}))
         self.assertEqual(sender.Sender(self.path).profiles.keys(), {"Salon"})
+        for speaker in self.sender.profiles["Salon"]["speakers"].values():
+            speaker["selected"] = False
+        self.sender.post("/api/profile", {"action": "apply", "name": "Salon"})
+        self.assertEqual(self.puts, [], "a profile without any speaker must not untick them all")
         self.sender.post("/api/profile", {"action": "delete", "name": "Salon"})
         self.assertRaises(ValueError, self.sender.post, "/api/profile", {"action": "apply", "name": "Salon"})
 
@@ -331,6 +357,11 @@ class SenderTest(unittest.TestCase):
         self.assertEqual(self.puts, [("1", {"volume": 45})])
         self.sender.calibrate(30)  # it is paused: the volume of the second one belongs to something else
         self.assertEqual(self.puts[1:], [("1", {"volume": 30})])
+        self.puts.clear()
+        self.sender.post("/api/calibration", {"volume": 30, "reconnect": True})
+        self.assertEqual([p for p in self.puts if "selected" in p[1]], [(i, {"selected": on}) for i in "12" for on in (False, True)])
+        self.assertTrue(self.sender.post("/api/calibration", {"measured": "Salon 3\n ms"}))
+        self.assertIn("calibration: Salon 3 ms", self.sender.log[-1])
 
     def test_no_calibration_over_music_or_of_one_speaker(self):
         self.sender.receiver.sound_until = time.monotonic_ns() + 1_000_000_000

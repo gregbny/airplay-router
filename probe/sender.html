@@ -38,26 +38,26 @@ a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-si
     <div class="row"><input type="text" id="profile" maxlength="40"><button id="save" data-t="save"></button></div>
     <p class="soft" style="margin-top:10px" data-t="profilesHelp"></p>
   </section>
-  <section><p class="soft" data-t="help"></p><p><a href="/calibration" data-t="calibration"></a></p><p id="receiver" hidden><a data-t="receiver"></a></p><a href="/report.txt" target="_blank" data-t="report"></a></section>
+  <section><p class="soft" data-t="help"></p><p class="soft" data-t="delayHelp"></p><p><a href="/calibration" data-t="calibration"></a></p><p id="receiver" hidden><a data-t="receiver"></a></p><a href="/report.txt" target="_blank" data-t="report"></a></section>
   <section><details><summary data-t="log"></summary><pre id="log"></pre></details></section>
 </main>
 <script>
 const T = {
   en: { title:"Relay speakers", intro:"What the virtual speaker receives is played here, in sync.", follow:"Follows the sender's volume",
     buffered:"Instant pause (buffered audio, experimental)", refused:"refused by this speaker, normal mode in use",
-    offset:"Delay (ms, + = later, the speaker reconnects)", channel:"Channel", both:"Stereo", left:"Left only", right:"Right only", swapped:"Left and right swapped", mono:"Mono (voices to the front)", ambience:"Ambience (without what is in the middle)",
-    more:"Settings", level:"Level", bands:["Bass", "Low mids", "Mids", "High mids", "Treble"], sound:"Levels and equalizer",
+    offset:"Delay (ms, + = later)", offsetName:"delay", channel:"Channel", both:"Stereo", left:"Left only", right:"Right only", swapped:"Left and right swapped", mono:"Mono (voices to the front)", ambience:"Ambience (without what is in the middle)",
+    more:"Settings", off:"off", eq:"equalizer", level:"Level", bands:["Bass", "Low mids", "Mids", "High mids", "Treble"], sound:"Levels and equalizer",
     soundHelp:"Off: the sound goes through untouched. Turning it on reconnects the speakers for about 3 seconds, after that everything is heard at once. It adds no delay.",
     profiles:"Profiles", save:"Save", name:"Living room, evening…", profilesHelp:"A profile keeps the chosen speakers and all their settings, delays included.", none_saved:"None yet.", remove:"Delete this profile?", receiver:"What is playing, and the sources", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
-    late:"late chunks", help:"Untick the volume for a speaker that something else drives, such as a WiiM with wiim-volsync.",
+    late:"late chunks", delayHelp:"A delay may have decimals (0.1). Up to 25 ms of change is heard at once, beyond that the speaker reconnects.", help:"Untick the volume for a speaker that something else drives, such as a WiiM with wiim-volsync.",
     calibration:"Calibrate the delays with a microphone", report:"Full report", log:"Log", offline:"The container doesn't answer." },
   fr: { title:"Enceintes du relais", intro:"Ce que reçoit l'enceinte virtuelle est joué ici, en synchro.", follow:"Suit le volume de l'émetteur",
     buffered:"Pause immédiate (audio buffered, à l'essai)", refused:"refusé par cette enceinte, mode normal utilisé",
-    offset:"Délai (ms, + = plus tard, l'enceinte se reconnecte)", channel:"Canal", both:"Stéréo", left:"Gauche seule", right:"Droite seule", swapped:"Gauche et droite inversées", mono:"Mono (voix en avant)", ambience:"Ambiance (sans ce qui est au centre)",
-    more:"Réglages", level:"Niveau", bands:["Graves", "Bas-médiums", "Médiums", "Hauts-médiums", "Aigus"], sound:"Niveaux et égaliseur",
+    offset:"Délai (ms, + = plus tard)", offsetName:"délai", channel:"Canal", both:"Stéréo", left:"Gauche seule", right:"Droite seule", swapped:"Gauche et droite inversées", mono:"Mono (voix en avant)", ambience:"Ambiance (sans ce qui est au centre)",
+    more:"Réglages", off:"désactivé", eq:"égaliseur", level:"Niveau", bands:["Graves", "Bas-médiums", "Médiums", "Hauts-médiums", "Aigus"], sound:"Niveaux et égaliseur",
     soundHelp:"Désactivé : le son passe intact. L'activer reconnecte les enceintes pendant environ 3 secondes, ensuite tout s'entend aussitôt. Aucun délai ajouté.",
     profiles:"Profils", save:"Enregistrer", name:"Salon, soirée…", profilesHelp:"Un profil garde les enceintes choisies et tous leurs réglages, délais compris.", none_saved:"Aucun pour l'instant.", remove:"Supprimer ce profil ?", receiver:"Ce qui joue, et les sources", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
-    late:"blocs en retard", help:"Décoche le volume pour une enceinte pilotée par autre chose, comme un WiiM avec wiim-volsync.",
+    late:"blocs en retard", delayHelp:"Un délai peut avoir des décimales (0,1). Jusqu'à 25 ms de changement s'entendent aussitôt, au-delà l'enceinte se reconnecte.", help:"Décoche le volume pour une enceinte pilotée par autre chose, comme un WiiM avec wiim-volsync.",
     calibration:"Calibrer les délais avec un micro", report:"Rapport complet", log:"Journal", offline:"Le conteneur ne répond pas." },
 };
 const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ = id => document.getElementById(id);
@@ -101,9 +101,9 @@ function speaker(s) {
   on.checked = s.selected; on.onchange = () => change({ id:s.id, selected:on.checked });
   f.checked = s.follow; f.onchange = () => change({ id:s.id, follow:f.checked });
   b.checked = s.buffered; b.onchange = () => change({ id:s.id, buffered:b.checked });
-  o.value = s.offset_ms; o.min = -400; o.max = 1000; o.step = 5; 
-  // The speaker reconnects at each change: wait for the last click on the arrows
-  o.onchange = () => { clearTimeout(timers[s.id]); timers[s.id] = setTimeout(() => change({ id:s.id, offset_ms:Math.round(Number(o.value)) }), 1000); };
+  o.value = s.offset_ms; o.min = -400; o.max = 1000; o.step = 0.1;
+  // The speaker may reconnect: wait for the last click on the arrows
+  o.onchange = () => { clearTimeout(timers[s.id]); timers[s.id] = setTimeout(() => change({ id:s.id, offset_ms:Number(o.value) || 0 }), 1000); };
   const channel = document.createElement("label"), c = document.createElement("select"); channel.className = "more";
   c.append(...["both", "left", "right", "swapped", "mono", "ambience"].map(v => new Option(t[v], v))); c.value = s.channel;
   c.onchange = () => change({ id:s.id, channel:c.value });
@@ -112,7 +112,11 @@ function speaker(s) {
   more.open = open.has(s.id); more.ontoggle = () => more.open ? open.add(s.id) : open.delete(s.id);
   more.append(summary, ...[follow, buffered, channel, offset].map(e => (e.classList.remove("more"), e)));
   if (sound) more.append(slider(t.level, s.level, -24, 0, "level" + s.id, v => change({ id:s.id, level:v }))[0], ...equalizer(s.eq, "eq" + s.id, eq => change({ id:s.id, eq })));
-  div.append(name, more);
+  // What is set, without opening the settings
+  const set = document.createElement("p"); set.className = "soft more"; set.style.margin = 0;
+  set.textContent = [s.offset_ms && `${t.offsetName} ${s.offset_ms.toLocaleString(lang)} ms`, s.level && `${t.level.toLowerCase()} ${dB(s.level)}${sound ? "" : ` (${t.off})`}`,
+    s.channel != "both" && t[s.channel], s.eq.some(x => x) && `${t.eq}${sound ? "" : ` (${t.off})`}`].filter(Boolean).join(" · ");
+  div.append(name, set, more);
   return div;
 }
 let sound = false, shownSound = "", shownProfiles = "";

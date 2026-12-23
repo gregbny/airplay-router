@@ -66,6 +66,24 @@ class InputsTest(unittest.TestCase):
         self.forwarder = Forwarder()
         self.router = inputs.Router(self.forwarder, lambda *_: None, self.folder)
 
+    def test_a_button_stops_the_sound_without_waiting_for_the_app(self):
+        orders = []
+        self.router.airplay_source.control = orders.append
+        self.router.airplay("session")
+        loud = b"\1" * relay.FRAME
+        self.assertTrue(self.router.offer("airplay", loud))
+        self.router.control("play_pause")
+        self.assertEqual(self.forwarder.controls()[-1], {"cut": True})
+        self.assertGreater(self.forwarder.quiet_until, time.monotonic_ns())
+        self.router.offer("airplay", loud)  # what the app still sends
+        count = len(self.forwarder.controls())
+        self.router.control("play_pause")  # at once: play again
+        self.assertEqual((self.forwarder.quiet_until, len(self.forwarder.controls())), (0, count))
+        self.later(5)
+        self.router.control("play_pause")  # nothing is heard: this is play
+        self.assertEqual((self.forwarder.quiet_until, len(self.forwarder.controls())), (0, count))
+        self.assertEqual(orders, ["play_pause"] * 3)
+
     def later(self, seconds):
         """As if this time had passed for the router."""
         self.router.heard -= int(seconds * 1e9)

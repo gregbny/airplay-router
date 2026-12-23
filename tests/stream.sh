@@ -224,6 +224,13 @@ for name, ms in offsets.items():
 time.sleep(5)
 peaks = compare("with offsets of 150 and -80 ms, right and left only", 14, (150, -80))
 assert peaks == [[2, 1], [1, 1], [2, 2]], "wrong channels"
+sessions = sender_log().count("SETUP")
+for name, ms in (("Room", 160.4), ("Refusing", -95)):  # small changes: heard at once, nothing reconnects
+    ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": ms})
+time.sleep(3)
+compare("with other offsets while it plays", 14, (160.4, -95))
+assert all(s["selected"] for s in speakers().values() if s["name"] != "Direct")
+assert ask(SENDER + "/api/state")["speakers"] and sender_log().count("SETUP") == sessions, "a speaker reconnected"
 for name in offsets:
     ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": 0, "channel": "both"})
 time.sleep(5)
@@ -234,6 +241,10 @@ ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 with urllib.request.urlopen(SENDER + "/report.txt", timeout=5) as response:
     print("\n".join(response.read().decode().splitlines()[:6]))
+
+time.sleep(13)  # OwnTone now lets the speakers go: they close their connections, and must stay chosen
+print("  after the end:", {s["name"]: s["selected"] for s in speakers().values()}, flush=True)
+assert all(speakers()[name]["selected"] for name in ("Room", "Refusing")), "a speaker is unticked after the end"
 
 # The calibration, without a source: each speaker gets its own sweeps, one is buffered and one is realtime
 OFFSETS = {"Room": 30, "Refusing": -20}

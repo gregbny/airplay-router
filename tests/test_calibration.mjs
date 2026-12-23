@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { compare, correction, levels, listen } from "../probe/calibration.mjs";
+import { compare, correction, levels, listen, stability } from "../probe/calibration.mjs";
 
 const python = code => execFileSync("python3", ["-c", `import json, sys; sys.path.insert(0, sys.argv[1]); import calibration as c; ${code}`,
   fileURLToPath(new URL("../probe", import.meta.url))], { maxBuffer: 1 << 26 });
@@ -105,12 +105,20 @@ test("too loud for the microphone: a delay but no level", () => {
 });
 
 test("the correction", () => {
-  assert.equal(correction(0, 12.4), -12);  // heard too late: play earlier
-  assert.equal(correction(-30, -12.4), -18);
+  assert.equal(correction(0, 12.44), -12.4);  // heard too late: play earlier
+  assert.equal(correction(-30, -12.4), -17.6);
+  assert.equal(correction(4, 3.99), 0);
 });
 
 test("the levels", () => {
   assert.deepEqual(levels([{ level: 0 }, { level: 6.2 }, { level: -3.1 }]), [-3, -9.5, 0]);  // the quietest sets it
   assert.equal(levels([{ level: 0 }, { error: "silent" }]), null);  // half a balance is none
   assert.equal(levels([{ level: 0 }, { level: null }]), null);
+  assert.deepEqual(levels([{ level: 14 }, { level: 2 }, { level: 0 }], [false, true, true]), [null, -2, 0]);  // the WiiM's is set elsewhere
+  assert.equal(levels([{ level: 14 }, { level: 2 }], [false, true]), null);
+});
+
+test("the stability", () => {
+  const measures = [8, -9, 9].map(delay => [{ delay: 0 }, { delay }, { error: "silent" }]);
+  assert.deepEqual(stability(measures), [{ delays: [0, 0, 0], middle: 0, spread: 0 }, { delays: [8, -9, 9], middle: 8, spread: 18 }, null]);
 });

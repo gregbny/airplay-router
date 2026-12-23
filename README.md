@@ -17,7 +17,9 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
 - a start loses the first 2 to 4 seconds of the audio, while the speakers connect and measure the
   sender's clock: a WiiM that starts sooner may be late until the end, which is heard as an echo;
 - a pause is heard about 1.2 s late, 2 s for a realtime stream whose sender doesn't tell its
-  playback state. "Instant pause" on the sender's page makes it immediate, see below;
+  playback state (it is asked in two ways: the stream's own commands, and a MediaRemote session as an
+  AirPort Express opens). "Guess the pause from the silence", on the receiver's page and off by default, is for
+  such a sender. "Instant pause" on the sender's page makes it immediate, see below;
 - a pause keeps the speakers in use for up to 10 minutes: they get silence. After the end of a stream
   they are free about 20 seconds later;
 - titles, artwork and the speakers' own play/pause/next buttons are relayed, but not yet tested with a
@@ -55,8 +57,9 @@ Speakers follow the volume of the device that plays. Untick that for a speaker t
 drives, such as a WiiM with [wiim-volsync](https://github.com/gregbny/wiim-volsync): it then gets the
 volume once, when the stream starts.
 
-The delay of a speaker (positive = later) lines it up with the others. It takes effect when the speaker
-connects, so changing it silences that speaker for about 3 seconds. A WiiM's own multiroom delay, which
+The delay of a speaker (positive = later) lines it up with the others. It may
+have decimals. The first delay of a speaker, and a change of more than 25 ms, silence it for about 3 seconds
+while it connects again; smaller changes are heard at once. A WiiM's own multiroom delay, which
 wiim-volsync sets, may add to it.
 
 The channel of a speaker is stereo by default. For two HomePods in a stereo pair, tick both. If they
@@ -120,14 +123,13 @@ with `{"action": "play"}`, `pause`, `play_pause`, `next` or `previous`.
 
 ## Calibrate the delays with a microphone
 
-A computer's microphone can tell how late each speaker is on the others, and which one is louder. This is
-new: tested with simulated speakers and rooms, not yet with real ones.
+A computer's microphone can tell how late each speaker is on the others, and which one is louder.
 
 1. Tick 2 to 4 speakers on the sender's page, and stop the music.
 2. On the Mac that has the microphone, put where you listen (sound takes 2.9 ms per metre), in the Terminal:
 
    ```bash
-   curl -s http://<sender-ip>:8091/microphone.py | python3 - <sender-ip>:8091
+   curl -fsS http://<sender-ip>:8091/microphone.py | python3 - <sender-ip>:8091
    ```
 
    It opens the calibration page through `localhost`: a browser doesn't give the microphone to a plain
@@ -137,9 +139,10 @@ new: tested with simulated speakers and rooms, not yet with real ones.
 4. The page shows the delays and proposes the settings. Nothing changes until you accept.
 5. **Set these levels** brings the louder speakers down to the quietest one, in the sound itself (it turns on
    Levels and equalizer). The speakers' volumes stay as they are: what drives them, such as wiim-volsync,
-   works on top of this balance.
+   works on top of this balance. A speaker that doesn't follow our volume is left out.
 
-Each connection may settle a little differently: measure two or three times before trusting a millisecond.
+Each connection may settle a little differently: **Measure 4 times, with a new connection each time** shows by
+how much, and proposes the middle delay. The results also go to the sender's report.
 The page says so when it can't hear a speaker, or when echoes make the result unsure, but a reflection much
 louder than the direct sound can still mislead it: check with the microphone in another place.
 The level is only a comparison between speakers at the volume of the test, from 500 Hz to 6 kHz: the room, the

@@ -140,7 +140,16 @@ class Router:
     def control(self, action):
         if action not in CONTROLS:
             raise ValueError("action")
-        self.source().order(action)
+        source = self.source()
+        if source is self.airplay_source:
+            # The app stops the sound seconds later, or not at all if it doesn't listen: don't wait
+            just_paused = time.monotonic_ns() < self.forwarder.quiet_until
+            sounding = time.monotonic_ns() - self.heard < NS
+            if action == "pause" or action == "play_pause" and sounding and not just_paused:
+                self.forwarder.paused(True)
+            elif action in ("play", "play_pause"):
+                self.forwarder.paused(False)
+        source.order(action)
 
     def announce(self):
         """Tells the sender's container, and so the speakers, what plays."""
@@ -264,6 +273,11 @@ class AirPlay(Playing):
                 track["duration_ms"] = round(values["Duration"] * 1000)
             position = round(values["ElapsedTime"] * 1000) if "ElapsedTime" in values else self.position_ms()
             self.set_track(track if track.get("title") else {}, position)
+
+    def ends_soon(self, seconds):
+        """Whether the track is over in less than this."""
+        length = self.track.get("duration_ms")
+        return bool(length) and length - self.position_ms() < seconds * 1000
 
     def control(self, action):
         """As a HomePod asks the phone that plays on it."""

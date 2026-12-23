@@ -31,6 +31,9 @@ COMMANDS = "/run/relay-commands.sock"
 # What each speaker plays instead of the relay's silence, see patches/ and calibration.py
 CALIBRATION_DIR = Path("/run/calibration")
 CALIBRATION_LEAD = 8  # seconds: the speakers connect and measure our clock
+# A speaker with its own stream follows a new delay while it plays, up to this far from the delay it
+# connected with: half of what sound_tap() in patches/ can do, as it may have connected again since.
+LIVE_MS = 25
 # How long before its play time OwnTone takes a chunk in: more than Wi-Fi speakers need (about
 # 250 ms), less than what the receiver sends ahead (app.RELAY_LEAD).
 BUFFER_MS = 1000
@@ -49,6 +52,8 @@ class Sender:
         self.sound = False  # the levels and equalizers are applied
         self.eq = sound.FLAT  # for all the speakers
         self.levels = {}  # id: dB
+        self.offsets = {}  # id: ms, later if positive
+        self.connected_offsets = {}  # id: the offset when we last made it connect
         self.eqs = {}  # id: for one speaker, on top of the common one
         self.profiles = {}  # name: settings of all the speakers
         self.seen = set()  # every speaker found so far
@@ -70,6 +75,7 @@ class Sender:
             self.eq = sound.gains(saved.get("eq", sound.FLAT))
             self.levels = {i: self.level(v) for i, v in saved.get("levels", {}).items() if i.isdigit()}
             self.eqs = {i: sound.gains(v) for i, v in saved.get("eqs", {}).items() if i.isdigit()}
+            self.offsets = {i: self.offset(v) for i, v in saved.get("offsets", {}).items() if i.isdigit()}
             self.profiles = dict(saved.get("profiles", {}))
         except FileNotFoundError:
             pass
@@ -107,9 +113,16 @@ class Sender:
             outputs = self.ask("/api/outputs")["outputs"]
         except (OSError, ValueError, KeyError):
             return None  # OwnTone is starting
+        for o in outputs:
+            if o["type"].startswith("AirPlay") and o["offset_ms"]:  # set before we had our own delays
+                with self.lock:
+                    self.offsets.setdefault(o["id"], o["offset_ms"])
+                    self.write_sound()
+                    self.save()
+                self.put(o["id"], {"offset_ms": 0})
         speakers = [
             {"id": o["id"], "name": o["name"], "type": o["type"], "selected": o["selected"],
-             "volume": o["volume"], "offset_ms": o["offset_ms"], "follow": o["id"] not in self.fixed,
+             "volume": o["volume"], "offset_ms": self.offsets.get(o["id"], 0), "follow": o["id"] not in self.fixed,
              "channel": self.channels.get(o["id"], "both"), "level": self.levels.get(o["id"], 0),
              "eq": self.eqs.get(o["id"], sound.FLAT), "buffered": o["id"] in self.buffered,
              "refused": o["id"] in self.buffered and not (BUFFERED_DIR / o["id"]).exists()}
@@ -127,14 +140,21 @@ class Sender:
             raise ValueError("level")
         return round(float(value), 1)
 
+    @staticmethod
+    def offset(value):
+        if type(value) not in (int, float) or not -400 <= value <= 1000:
+            raise ValueError("offset")
+        return round(float(value), 2)
+
     def write_sound(self):
         """Returns the speakers that must connect again: those that got the sound as it came. The
         others follow at once. When it is on every speaker has its file, so nothing reconnects later."""
         with self.lock:
-            everyone = self.seen | set(self.channels) | set(self.levels) | set(self.eqs)
-            wanted = {i: {"channel": self.channels.get(i, "both"), "level": self.levels.get(i, 0) if self.sound else 0,
+            special = set(self.channels) | set(self.offsets)
+            everyone = self.seen | special | set(self.levels) | set(self.eqs)
+            wanted = {i: {"delay": self.offsets.get(i, 0), "channel": self.channels.get(i, "both"), "level": self.levels.get(i, 0) if self.sound else 0,
                           "eq": self.eqs.get(i, sound.FLAT) if self.sound else sound.FLAT}
-                      for i in (everyone if self.sound else self.channels)}
+                      for i in (everyone if self.sound else special)}
             files, new = sound.plan(wanted, self.eq if self.sound else sound.FLAT), set()
             for path in SOUND_DIR.iterdir():
                 if path.name not in files:
@@ -143,6 +163,7 @@ class Sender:
                 path = SOUND_DIR / speaker
                 if not path.exists():
                     new.add(speaker)
+                    self.connected_offsets[speaker] = self.offsets.get(speaker, 0)
                 elif path.read_text() == text:
                     continue
                 temporary = SOUND_DIR / (speaker + ".tmp")
@@ -184,17 +205,20 @@ class Sender:
         elif values.get("action") == "apply" and name in self.profiles:
             profile = self.profiles[name]
             self.change_sound({"on": profile["sound"], "eq": profile["eq"]})
+            # one saved while the speakers looked unticked chooses none: leave the choice alone
+            chooses = any(s.get("selected") for s in profile["speakers"].values())
             for speaker in self.speakers() or []:
                 wanted = profile["speakers"].get(speaker["id"], {"selected": False})
-                different = {k: v for k, v in wanted.items() if v != speaker[k]}
+                different = {k: v for k, v in wanted.items() if v != speaker[k] and (chooses or k != "selected")}
                 if different:
                     self.change({"id": speaker["id"], **different})
         else:
             raise ValueError("profile")
         self.save()
 
-    def calibrate(self, volume):
-        """Each chosen speaker plays its own sweeps, once: something else listens, see calibration.html."""
+    def calibrate(self, volume, reconnect=False):
+        """Each chosen speaker plays its own sweeps, once: something else listens, see calibration.html.
+        `reconnect`: first, to see whether they then start at the same time as before."""
         with self.lock:
             chosen = [s for s in self.speakers() or [] if s["selected"]]
             if not 2 <= len(chosen) <= len(calibration.LEGS):
@@ -209,6 +233,8 @@ class Sender:
             self.receiver.begin()
             if not self.receiver.head:
                 raise ValueError("OwnTone isn't ready")
+            if reconnect:
+                self.reconnect({s["id"] for s in chosen})
             seconds = calibration.seconds(len(chosen))
             at = time.monotonic_ns() + CALIBRATION_LEAD * 1_000_000_000
             self.calibration = {"at_ns": at, "seconds": seconds, "speakers": [s["id"] for s in chosen],
@@ -317,6 +343,7 @@ class Sender:
         if "follow" in values:
             (self.fixed.discard if values["follow"] is True else self.fixed.add)(speaker)
             self.save()
+        offset = self.offset(values["offset_ms"]) if "offset_ms" in values else self.offsets.get(speaker, 0)
         reconnect = False
         if type(values.get("buffered")) is bool:
             if values["buffered"]:
@@ -327,22 +354,23 @@ class Sender:
                 (BUFFERED_DIR / speaker).unlink(missing_ok=True)
             self.save()
             reconnect = True
-        if values.get("channel") in sound.CHANNELS or "level" in values or "eq" in values:
+        if values.get("channel") in sound.CHANNELS or {"level", "eq", "offset_ms"} & set(values):
             level = self.level(values["level"]) if "level" in values else self.levels.get(speaker, 0)
             eq = sound.gains(values["eq"]) if "eq" in values else self.eqs.get(speaker, sound.FLAT)
             channel = values.get("channel", self.channels.get(speaker, "both"))
             with self.lock:
-                for settings, value, neutral in ((self.levels, level, 0), (self.eqs, eq, sound.FLAT), (self.channels, channel, "both")):
+                for settings, value, neutral in ((self.levels, level, 0), (self.eqs, eq, sound.FLAT), (self.channels, channel, "both"),
+                                                 (self.offsets, offset, 0)):
                     settings.pop(speaker, None)
                     if value != neutral:
                         settings[speaker] = value
                 new = self.write_sound()
                 self.save()
+                if abs(offset - self.connected_offsets.setdefault(speaker, known[speaker]["offset_ms"])) > LIVE_MS:
+                    self.connected_offsets[speaker] = offset
+                    reconnect = True
             reconnect = reconnect or speaker in new
             self.reconnect(new - {speaker})
-        if type(values.get("offset_ms")) is int and -400 <= values["offset_ms"] <= 1000:
-            self.put(speaker, {"offset_ms": values["offset_ms"]})
-            reconnect = reconnect or values["offset_ms"] != known[speaker]["offset_ms"]
         if reconnect and known[speaker]["selected"]:  # they take effect when the speaker connects
             self.put(speaker, {"selected": False})
             values["selected"] = True
@@ -355,7 +383,7 @@ class Sender:
         with self.lock:
             self.file.write_text(json.dumps({"fixed": sorted(self.fixed), "buffered": sorted(self.buffered),
                                              "channels": self.channels, "sound": self.sound, "eq": self.eq,
-                                             "levels": self.levels, "eqs": self.eqs, "profiles": self.profiles}))
+                                             "levels": self.levels, "eqs": self.eqs, "offsets": self.offsets, "profiles": self.profiles}))
 
     def state(self):
         r = self.receiver
@@ -381,8 +409,10 @@ class Sender:
             self.change_profile(values)
         elif path == "/api/calibration" and values.get("stop"):
             self.end_calibration()
+        elif path == "/api/calibration" and type(values.get("measured")) is str:  # for the report
+            self.add_log("sender", "calibration: " + " ".join(values["measured"].split())[:600])
         elif path == "/api/calibration" and type(values.get("volume")) is int and 0 < values["volume"] <= 60:
-            self.calibrate(values["volume"])
+            self.calibrate(values["volume"], values.get("reconnect") is True)
         else:
             return False
         return True
