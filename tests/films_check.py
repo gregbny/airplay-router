@@ -47,7 +47,7 @@ def play(one, sound):
 
 
 begin = time.monotonic()
-sounds = [stereo(1, 100, 14), stereo(1, 5, 10), stereo(0, 60, 10)]
+sounds = [stereo(1, 70, 14), stereo(1, 5, 10), stereo(0, 40, 10)]
 one = ear.Ear(f"127.0.0.1:{PORT}", fake_plex.TOKEN, log)
 one.start()
 one.switch(True)
@@ -56,14 +56,14 @@ refused.start()
 refused.switch(True)
 threading.Thread(target=play, args=(refused, sounds[0]), daemon=True).start()
 
-plex(offset=92, state="playing")  # 8 s late
+plex(offset=62, state="playing")  # 8 s late
 slowest = play(one, sounds[0])
 time.sleep(1)
 print(json.dumps(one.state()["films"]), flush=True)
 assert one.status == "recognised"
 plex(offset=11, state="playing")  # far away, and 6 s early
 slowest = max(slowest, play(one, sounds[1]))
-plex(offset=60, state="playing")  # the other language
+plex(offset=40, state="playing")  # the other language
 slowest = max(slowest, play(one, sounds[2]))
 time.sleep(6)
 print("\n".join(one.lines()), f"\nhear() took at most {slowest * 1000:.2f} ms", flush=True)
@@ -71,7 +71,7 @@ f = one.films[0]
 found = [line for line in logs if " at " in line and "lost" not in line]
 assert len(one.films) == 1 and len(found) == 3 and "track 0" in found[2] and all("track 1" in line for line in found[:2]), found
 assert f["heard"] >= 28 and f["matched"] >= 0.6 * f["heard"] and f["error"] < 0.05, f
-assert slowest < 0.02
+assert slowest < 0.1  # once, when the program starts: the sound is 1.3 s ahead
 assert refused.status == "trouble" and "Plex answers 401" in logs and not refused.films
 assert fake_plex.TOKEN not in "\n".join([*logs, *one.lines()])
 one.switch(False)

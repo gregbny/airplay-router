@@ -293,16 +293,18 @@ class Music(Playing):
         self.queue = deque()  # to be sent
         self.sent = deque()  # (play time, audio) not heard yet
         self.paused = False
-        self.feeding = False  # the pipe is full behind it
+        self.empty = False  # the reader waits for a pipe that holds nothing
         self.stale = False  # what the pipe holds must be thrown away
         self.generation = 0
         self.volume = None
         router.sources[self.name] = self
 
-    def feed(self, audio):
+    def feed(self, audio, generation=None):
         with self.changed:
-            generation = self.generation
-            self.feeding = True
+            if generation is None:
+                generation = self.generation
+            if generation != self.generation:  # skipped since it was read
+                return
             self.queue.append(audio)
             while self.queue and generation == self.generation:
                 now = time.monotonic_ns()
@@ -321,7 +323,6 @@ class Music(Playing):
                 self.head += duration(chunk)
                 while self.sent and self.sent[0][0] < now:
                     self.sent.popleft()
-            self.feeding = False
 
     def hold(self):
         """A pause: what isn't heard yet will be, after it."""
@@ -350,7 +351,7 @@ class Music(Playing):
             self.queue.clear()
             self.sent.clear()
             self.head = 0
-            self.stale = self.feeding
+            self.stale = not self.empty
             self.changed.notify_all()
         self.router.cut(self.name)
 
@@ -379,16 +380,25 @@ class Music(Playing):
             if rest and len(rest) >= relay.FRAME and not select.select([fd], [], [], 0.2)[0]:
                 data = b""
             else:
+                with self.changed:
+                    self.empty = not self.stale and not select.select([fd], [], [], 0)[0]
+                if self.empty:
+                    select.select([fd], [], [])
+                    with self.changed:
+                        self.empty = False
                 data = os.read(fd, self.CHUNK - len(rest))
                 if not data:
                     return
+                if self.stale:  # a skip since then: this goes with what waits
+                    rest += data
+                    continue
                 if generation != self.generation and not self.stale:  # a skip while nothing was waiting
                     rest, data, generation = b"", data[-len(rest) % relay.FRAME :], self.generation
             rest += data
             if len(rest) == self.CHUNK or not data:
                 whole = len(rest) // relay.FRAME * relay.FRAME
                 audio, rest = rest[:whole], rest[whole:]
-                self.feed(audio)
+                self.feed(audio, generation)
 
     def discard(self, fd, rest):
         """What is in the pipe. Keeps the reading aligned on a frame."""
