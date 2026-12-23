@@ -3,6 +3,7 @@ import json
 import subprocess
 import time
 import urllib.request
+from pathlib import Path
 
 PROBE, SENDER = "http://localhost:8091", "http://localhost:8092"
 
@@ -161,9 +162,9 @@ wait("Plexamp is paused", lambda: "pause" in player("/test/orders"))
 print("The real Plexamp", flush=True)
 wait("Plexamp starts", lambda: "Starting Plexamp" in logs("real"), 60)
 print("\n".join(logs("real").splitlines()[:25]))
-libraries = docker("real", "sh", "-c", "cd /data/app-*/plexamp && find . -name '*.node' -o -name '*.so*' | while read f; do echo \"$f\"; ldd \"$f\"; done")
-print(libraries, flush=True)
-assert "not found" not in libraries, "Plexamp misses a library"
-print(docker("real", "sh", "-c", """cd /data/app-*/plexamp; ls -a . js; cat package.json | head -30
-  grep -oE 'PLEXAMP_[A-Z_]+' -rh js | sort | uniq -c; grep -oE '.{80}(audioDevice|outputDevice).{80}' js/index.js | head -12
-  cat /proc/net/tcp /proc/net/tcp6 | awk '$4 == "0A" {print $2}'; ls -aR /data/.local /data/.config 2>/dev/null | head -40"""))
+libraries = docker("real", "sh", "-c", "ldd /data/app-*/plexamp/treble/linux-x64/*")
+assert "libbass" in libraries and "not found" not in libraries, libraries
+subprocess.run(["docker", "cp", str(Path(__file__).parent / "bass_check.py"), "real:/bass_check.py"], check=True)
+subprocess.run(["docker", "exec", "real", "python3", "/bass_check.py"], check=True)
+print("ok: Plexamp's audio engine plays through the pipe")
+print(docker("real", "sh", "-c", "awk '$4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6; ls -aR /data/.local /data/.config 2>/dev/null | head -30"))
