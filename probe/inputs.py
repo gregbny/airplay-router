@@ -9,11 +9,13 @@ Standard library only.
 import array
 import base64
 import fcntl
+import functools
 import json
 import os
 import select
 import socket
 import struct
+import subprocess
 import termios
 import threading
 import time
@@ -29,6 +31,7 @@ AIRPLAY = "airplay"
 LEAD_NS = 1_300_000_000  # as app.RELAY_LEAD
 START_LEAD_NS = 2_500_000_000  # speakers that were released need this to connect: nobody waits for lips here
 NS = 1_000_000_000
+LIGHT_PICTURE = 300_000  # bytes
 MAX_PICTURE = 600_000  # bytes, in one record of the relay once in base64
 CALDERA_PORT = 8093  # where the caldera container sends its audio
 CONTROLS = ("play", "pause", "play_pause", "next", "previous")
@@ -166,8 +169,8 @@ class Router:
                 continue
             told, began = key, start
             picture = artwork(source.track.get("artwork"))
-            if picture and (len(picture) > MAX_PICTURE or picture[:2] not in (b"\xff\xd8", b"\x89P")):
-                picture = None  # OwnTone takes JPEG and PNG
+            if not picture or len(picture) > MAX_PICTURE or picture[:2] != b"\xff\xd8":
+                picture = no_artwork()  # without any, the speakers would keep the one of the track before
             self.forwarder.send(relay.control_record(now={
                 **{k: now.get(k) for k in ("title", "artist", "album", "duration_ms", "position_ms")},
                 "artwork": picture and base64.b64encode(picture).decode()}))
@@ -440,6 +443,28 @@ class Music(Playing):
 pictures = {}  # the last one: url -> bytes
 
 
+def jpeg(*source, data=None, scale=""):
+    """A JPEG from ffmpeg, or None."""
+    try:
+        return subprocess.run(["ffmpeg", "-v", "error", *source, "-frames:v", "1", "-vf", f"{scale}format=yuvj420p", "-q:v", "3",
+                               "-f", "mjpeg", "pipe:1"], input=data, capture_output=True, timeout=10).stdout or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+@functools.lru_cache
+def no_artwork():
+    return jpeg("-f", "lavfi", "-i", "color=0x2a2a2c:size=300x300")
+
+
+def light(picture):
+    """What the speakers take: JPEG, and not the 2 MB of a cover of 4000 pixels."""
+    if len(picture) <= LIGHT_PICTURE and picture[:2] == b"\xff\xd8":
+        return picture
+    side = "force_original_aspect_ratio=decrease"
+    return jpeg("-i", "pipe:0", data=picture, scale=f"scale='min(800,iw)':'min(800,ih)':{side},") or picture
+
+
 def artwork(url):
     """The picture, or None. Kept, as several pages and the speakers ask for the same one."""
     if not url or not url.startswith(("http://", "https://", "file://")):
@@ -447,7 +472,7 @@ def artwork(url):
     if url not in pictures:
         try:
             with urllib.request.urlopen(url, timeout=5) as response:
-                picture = response.read(1 << 22)
+                picture = light(response.read(1 << 24))
         except (OSError, ValueError):
             return None
         pictures.clear()

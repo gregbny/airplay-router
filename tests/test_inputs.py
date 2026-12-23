@@ -2,8 +2,10 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -275,6 +277,25 @@ class InputsTest(unittest.TestCase):
         airplay.event("now", {key + "Title": "Z"})  # without the picture of the previous one
         self.assertEqual((airplay.track["title"], airplay.track["artwork"]), ("Z", None))
         self.assertEqual(self.router.now()["source"], "airplay")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "no ffmpeg")
+    def test_a_heavy_cover_is_made_light_and_a_missing_one_replaces_the_last(self):
+        noise = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "nullsrc=size=3000x2000,geq=random(1)*255:128:128",
+                                "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"], capture_output=True).stdout
+        (self.folder / "cover").write_bytes(noise)
+        self.assertGreater(len(noise), inputs.MAX_PICTURE)
+        picture = inputs.artwork((self.folder / "cover").as_uri())
+        self.assertEqual(picture[:2], b"\xff\xd8")
+        self.assertLess(len(picture), inputs.MAX_PICTURE)
+        self.router.airplay("session")
+        self.router.airplay_source.track = {"title": "A", "artwork": None}
+        self.router.offer("airplay", SOUND)
+        threading.Thread(target=self.router.announce, daemon=True).start()
+        for _ in range(40):
+            time.sleep(0.1)
+            if told := [c["now"] for c in self.forwarder.controls() if "now" in c]:
+                break
+        self.assertEqual(base64.b64decode(told[0]["artwork"])[:2], b"\xff\xd8")
 
     def test_buttons_reach_the_phone(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as remote:

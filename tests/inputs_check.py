@@ -96,7 +96,7 @@ now = ask(PROBE + "/api/now")
 print(now, flush=True)
 assert (now["source"], now["state"], now["title"], now["artist"]) == ("spotify", "playing", "Track 4", "Fake")
 with urllib.request.urlopen(PROBE + now["artwork"], timeout=5) as response:
-    assert response.read(4) == b"\x89PNG"
+    assert response.read(4)[:3] in (b"\x89PN", b"\xff\xd8\xff")
 assert abs(speakers()["Room"]["volume"] - 25) <= 1
 wait("the title reaches the speaker", lambda: '"Track 4"' in logs("room"))
 
@@ -158,7 +158,7 @@ now = wait("Caldera is heard", lambda: (n := ask(PROBE + "/api/now")).get("title
 assert (now["source"], now["state"], now["artist"], now["album"]) == ("caldera", "playing", "Someone", "Album"), now
 wait("Spotify is paused", lambda: "pause" in json.loads(spotify("/test/orders"))[-2:])
 with urllib.request.urlopen(PROBE + now["artwork"], timeout=5) as response:
-    assert response.read(4) == b"\x89PNG"
+    assert response.read(4)[:3] in (b"\x89PN", b"\xff\xd8\xff")
 time.sleep(3)
 found = Listening(13).heard()
 steady(found)
