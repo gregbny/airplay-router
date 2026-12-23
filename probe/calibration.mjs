@@ -139,12 +139,12 @@ export function compare(speakers, reference) {
 // The delay setting that brings a speaker in time with the reference: positive is later
 export const correction = (offset, delay) => Math.round((offset - delay) * 10) / 10 + 0;
 
-// Several measures of the same speakers, connected again in between: the middle delay of each one, and
-// how far apart its delays are. Null for one that wasn't measured at least twice.
+// Several measures of the same speakers, connected again in between: the middle of each one's delays,
+// from which none is far, and how far apart its delays are. Null for one that wasn't measured at least twice.
 export function stability(measures) {
   return measures[0].map((_, k) => {
     const delays = measures.map(compared => compared[k]).filter(one => !one.error).map(one => one.delay);
-    return delays.length < 2 ? null : { delays, middle: median(delays), spread: Math.max(...delays) - Math.min(...delays) };
+    return delays.length < 2 ? null : { delays, middle: (Math.max(...delays) + Math.min(...delays)) / 2, spread: Math.max(...delays) - Math.min(...delays) };
   });
 }
 

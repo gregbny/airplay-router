@@ -120,5 +120,5 @@ test("the levels", () => {
 
 test("the stability", () => {
   const measures = [8, -9, 9].map(delay => [{ delay: 0 }, { delay }, { error: "silent" }]);
-  assert.deepEqual(stability(measures), [{ delays: [0, 0, 0], middle: 0, spread: 0 }, { delays: [8, -9, 9], middle: 8, spread: 18 }, null]);
+  assert.deepEqual(stability(measures), [{ delays: [0, 0, 0], middle: 0, spread: 0 }, { delays: [8, -9, 9], middle: 0, spread: 18 }, null]);
 });

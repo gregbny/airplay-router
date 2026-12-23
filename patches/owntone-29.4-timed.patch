@@ -1745,7 +1745,7 @@ index 9bd8d59..5f5bced 100644
    switch (event)
      {
 diff --git a/src/player.c b/src/player.c
-index 134a43b..b90b2f3 100644
+index 134a43b..190d671 100644
 --- a/src/player.c
 +++ b/src/player.c
 @@ -262,6 +262,12 @@ struct player_session
@@ -1894,7 +1894,17 @@ index 134a43b..b90b2f3 100644
    commands_exec_end(cmdbase, 0);
  }
  
-@@ -3463,6 +3519,22 @@ player_playback_pause(void)
+@@ -2582,6 +2638,9 @@ device_to_speaker_info(struct player_speaker_info *spk, struct output_device *de
+     spk->format = device->supported_formats;
+ 
+   spk->selected = OUTPUTS_DEVICE_DISPLAY_SELECTED(device);
++  // airplay-router: one that failed is still chosen, the next playback tries it again
++  if (device->selected && device->state == OUTPUT_STATE_FAILED && !device->prevent_playback)
++    spk->selected = true;
+ 
+   spk->has_password = device->has_password;
+   spk->has_video = device->has_video;
+@@ -3463,6 +3522,22 @@ player_playback_pause(void)
   * @return Returns 0 on success and a negative value on error
   */
  
