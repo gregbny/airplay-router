@@ -172,9 +172,14 @@ ask(PROBE + "/api/control", {"action": "pause"})
 found = listening.heard()
 assert not found["room"]["last"] or found["room"]["last"] - paused < 1500, "the pause is late"
 assert ask(PROBE + "/api/now")["state"] == "paused"
-listening = Listening(11)
+listening = Listening(14)
 ask(PROBE + "/api/control", {"action": "play"})
-steady(listening.heard())
+found = listening.heard()
+# the silence of the pause is taken out, and here some of the music's with it: only the first interval is shorter
+assert all(one["onsets"][1] - one["onsets"][0] < 3001 for one in found.values()), "a hole after the pause"
+for one in found.values():
+    one["onsets"] = one["onsets"][1:]
+steady(found)
 
 print("The next track, at another rate", flush=True)
 ask(PROBE + "/api/control", {"action": "next"})
@@ -189,7 +194,7 @@ wait("Spotify is heard", lambda: ask(PROBE + "/api/now")["source"] == "spotify")
 wait("Caldera is paused", lambda: 'state="paused"' in player("timeline/poll", wait=0))
 
 print("The account is refused: a new code", flush=True)
-docker("caldera", "sh", "-c", "touch /tmp/expired; pkill -f bin/caldera-music")
+docker("caldera", "sh", "-c", "touch /tmp/expired; pkill -f [b]in/caldera-music")
 wait("signed in again", lambda: logs("caldera").count("router: signed in") == 2, 50)
 wait("Caldera is back", lambda: "Timeline" in player("timeline/poll", wait=0))
 assert "not-a-token" not in logs("caldera"), "the token is in the log"

@@ -29,6 +29,7 @@ PIPE_BYTES = 16384  # short, or a pause would be heard late
 ARTWORK_PORT = 32501
 # The volume belongs to the speakers: Caldera starts at 20% otherwise
 SETTINGS = {"audio.masterVolume": 100, "audio.sampleRate": 44100, "audio.channels": 2,
+            "player.pauseFadeDuration": 0, "player.resumeFadeDuration": 0,  # the router joins both sides of a pause
             "audio.outputDeviceUid": "default", "companion.port": 32500, "companion.clientName": NAME}
 
 

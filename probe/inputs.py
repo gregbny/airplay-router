@@ -591,6 +591,8 @@ class Caldera(Music):
     name = "caldera"
     PLAYER_PORT = 32500
     ARTWORK_PORT = 32501  # of run.py, in that container
+    JOIN_BYTES = 2 * relay.RATE * relay.FRAME
+    SILENCE = bytes(64 * relay.FRAME)  # music has no such run of zeros, unless it is silent too
     HEADERS = {"X-Plex-Client-Identifier": "airplay-router", "X-Plex-Device-Name": "airplay-router"}
 
     def __init__(self, router, port=CALDERA_PORT):
@@ -598,6 +600,43 @@ class Caldera(Music):
         self.port = port
         self.address = None
         self.command = 0
+        self.joining = 0  # bytes in which the silence of a pause is still to be found
+        self.silent = False  # and it has begun
+
+    def hold(self):
+        """Caldera plays silence in its pauses, and one from the phone is known half a second late: that silence
+        would be heard after the pause, between what was kept and the rest."""
+        if self.paused:
+            return
+        super().hold()
+        with self.changed:
+            self.silent = False
+            while self.queue and self.queue[-1].endswith(self.SILENCE):
+                last = self.queue.pop()
+                kept = len(last.rstrip(b"\0"))
+                self.silent = True
+                if kept:
+                    self.queue.append(last[: kept + -kept % relay.FRAME])
+            self.joining = self.JOIN_BYTES
+
+    def feed(self, audio, generation=None):
+        if self.joining > 0:
+            audio = self.join(audio)
+        if audio:
+            super().feed(audio, generation)
+
+    def join(self, audio):
+        self.joining -= len(audio)
+        start = 0 if self.silent else audio.find(self.SILENCE)
+        if start < 0:
+            return audio
+        start += -start % relay.FRAME
+        end = len(audio) - len(audio[start:].lstrip(b"\0"))
+        end -= end % relay.FRAME
+        self.silent = end == len(audio)
+        if not self.silent:
+            self.joining = 0
+        return audio[:start] + audio[end:]
 
     def start(self):
         server = socket.socket()

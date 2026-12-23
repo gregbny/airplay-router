@@ -229,6 +229,21 @@ class InputsTest(unittest.TestCase):
         caldera.timeline(line % ("stopped", 0))
         self.assertEqual((caldera.paused, caldera.now()), (False, None))
 
+    def test_the_silence_of_a_pause_is_taken_out(self):
+        size = inputs.Caldera.CHUNK
+        for before, late in ((b"", 0), (b"\1\0\2\0" * 50, 0), (b"\1\0\2\0" * 50, 3)):  # late: the pause is known after so many chunks
+            caldera = inputs.Caldera(self.router, 0)
+            music = bytes(1 + i % 255 for i in range(3 * size))
+            stream = before + bytes(size * (late + 4) + 20 * inputs.relay.FRAME) + music
+            stream = music[:size] + stream[: len(stream) // size * size]
+            chunks = [stream[i : i + size] for i in range(0, len(stream), size)]
+            first = 1 + late + bool(before and late)
+            caldera.queue.extend(chunks[:first])
+            caldera.hold()
+            heard = b"".join(caldera.queue) + b"".join(caldera.join(c) if caldera.joining > 0 else c for c in chunks[first:])
+            expected = music[:size] + before + music
+            self.assertEqual(heard[: len(expected) - size], expected[: len(expected) - size])
+
     def test_airplay_titles_come_in_pieces(self):
         airplay, key = self.router.airplay_source, "kMRMediaRemoteNowPlayingInfo"
         airplay.event("now", {key + "Title": "A", key + "Artist": "B", key + "Duration": 10.0, key + "ElapsedTime": 2.5})
