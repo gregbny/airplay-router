@@ -38,20 +38,23 @@ def log(line):
     print(f"router: {line}", flush=True)
 
 
+def fetch(address):
+    """With curl, as Caldera's own installer: its site refuses Python's client."""
+    return subprocess.run(["curl", "-fsSL", "--max-time", "300", address], check=True, stdout=subprocess.PIPE).stdout
+
+
 def install():
     """The folder of the wanted version, by default the one that was tested. Caldera can't update itself in here."""
     version = os.environ.get("CALDERA_VERSION", "").strip() or TESTED
     if version == "latest":
-        with urllib.request.urlopen(f"{RELEASES}/latest/latest.json", timeout=30) as response:
-            version = json.load(response)["version"]
+        version = json.loads(fetch(f"{RELEASES}/latest/latest.json"))["version"]
     if not re.fullmatch(r"\d+(\.\d+)+", version):
         raise ValueError(f"unexpected version: {version}")
     folder, temporary = DATA / f"app-{version}", DATA / "download"
     if not folder.exists():
         url = f"{RELEASES}/v{version}/caldera-music-{version}-linux-x86_64.tar.gz"
         log(f"downloading {url}")
-        with urllib.request.urlopen(url, timeout=60) as response:
-            archive = response.read()
+        archive = fetch(url)
         if version == TESTED and hashlib.sha256(archive).hexdigest() != TESTED_SHA256:
             raise ValueError("this isn't the archive that was tested")
         subprocess.run(["rm", "-rf", str(temporary)], check=True)
