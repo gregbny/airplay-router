@@ -14,6 +14,8 @@ from xml.sax.saxutils import quoteattr
 SECONDS, MACHINE = 60, "0123456789abcdef0123456789abcdef01234567"
 TONES = {1: (44100, 1000), 2: (48000, 500)}
 
+pins = []
+
 
 def make():
     for number, (rate, tone) in TONES.items():
@@ -62,6 +64,12 @@ class Handler(BaseHTTPRequestHandler):
                           "playQueueTotalCount": 2, "playQueueVersion": 1, "playQueueShuffled": False, "Metadata": [track(1), track(2)]}
             elif found := re.match(r"/library/metadata/(\d+)$", path):
                 answer = {"size": 1, "Metadata": [track(int(found[1]))]} if int(found[1]) in TONES else {"size": 0}
+            elif path.startswith("/api/v2/pins"):  # as if the code had been accepted at the second question
+                pins.append(path)
+                done = len([p for p in pins if p != "/api/v2/pins"]) > 1
+                answer = {"id": 7, "code": "ABCD", "qr": "https://plex.tv/api/v2/pins/qr/ABCD", "product": "Caldera", "trusted": False,
+                          "clientIdentifier": "test", "expiresIn": 900, "createdAt": "2026-01-01T00:00:00Z",
+                          "expiresAt": "2036-01-01T00:00:00Z", "authToken": "not-a-token" if done else None}
             elif path == "/api/v2/resources":  # plex.tv's part: where the server is
                 answer = [{"name": "Test", "product": "Plex Media Server", "productVersion": "1.40.0.0", "platform": "Linux",
                            "provides": "server", "clientIdentifier": MACHINE, "accessToken": "not-a-token", "owned": True,
