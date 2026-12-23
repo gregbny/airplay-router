@@ -7,7 +7,9 @@ replaced: whatever does not match is played as it came.
 which 5.1 goes with it, if any.
 """
 
+import os
 import subprocess
+import tempfile
 
 import numpy as np
 
@@ -24,32 +26,47 @@ SEARCH = (3, 6, 10, 15)  # seconds of sound to look for: short first, then longe
 FADE = RATE // 20
 
 
-def ffmpeg(path, track, *options, start=0):
-    command = ["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{start:.3f}", "-i", str(path), "-map", f"0:a:{track}", *options]
-    return subprocess.Popen([*command, "-f", "f32le", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+def ffmpeg(path, start, *outputs, **options):
+    # a server that stops answering must not block us for ever
+    wait = ["-rw_timeout", "15000000"] if path.startswith("http") else []
+    command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-threads", "1", *wait, "-ss", f"{start:.3f}", "-i", path, *outputs]
+    return subprocess.Popen(command, stderr=subprocess.DEVNULL, **options)
+
+
+def low_rate(path, tracks, start, stop):
+    """[sound of each track between two moments, at the low rate]. The file is read once: it also
+    has the picture, a whole film would take minutes."""
+    with tempfile.TemporaryDirectory() as folder:
+        files = [os.path.join(folder, str(track)) for track in tracks]
+        outputs = []
+        for track, file in zip(tracks, files):
+            outputs += ["-map", f"0:a:{track}", "-t", f"{stop - start:.3f}", "-ac", "1", "-ar", str(LOW), "-f", "f32le", file]
+        ffmpeg(path, start, *outputs).wait()
+        return [np.fromfile(file, np.float32) if os.path.exists(file) else np.zeros(0, np.float32) for file in files]
 
 
 class Film:
-    """One sound track of a file: all of it at a low rate, and at the full rate around where we are."""
+    """One sound track of a file: at a low rate where to search, and at the full rate where we are."""
 
     AHEAD = 20 * RATE
 
     def __init__(self, path, track=0):
-        self.path, self.track = path, track
-        process = ffmpeg(path, track, "-ac", "1", "-ar", str(LOW))
-        self.low = np.frombuffer(process.communicate()[0], np.float32)
-        if process.returncode or not len(self.low):
-            raise OSError("no sound in this file")
-        self.process, self.first, self.sound = None, 0, np.zeros((0, CHANNELS), np.float32)
+        self.path, self.track = str(path), track
+        self.low, self.low_first = np.zeros(0, np.float32), 0  # in low rate frames
+        self.process, self.first, self.sound, self.ended = None, 0, np.zeros((0, CHANNELS), np.float32), None
 
     def read(self, start, count):
         """Frames of 5.1. Silence before the beginning and after the end."""
-        if start < self.first or start > self.first + len(self.sound) + 30 * RATE or not self.process:
+        if not self.process or start < self.first or start > self.first + len(self.sound) + 30 * RATE:
             self.open(max(0, start - 2 * RATE))
-        while start + count > self.first + len(self.sound):
+        while start + count > (end := self.first + len(self.sound)):
             data = self.process.stdout.read(RATE * CHANNELS * 4)
             if not data:
-                break
+                if self.ended is not None and end - self.ended < RATE:
+                    break  # the end of the film
+                self.ended = end  # or the server closed the connection, during a long pause
+                self.open(end)
+                continue
             self.sound = np.concatenate((self.sound, np.frombuffer(data, np.float32).reshape(-1, CHANNELS)))
         if len(self.sound) > 3 * self.AHEAD:
             gone = min(len(self.sound) - 2 * self.AHEAD, max(0, start - self.first - self.AHEAD))
@@ -61,7 +78,8 @@ class Film:
 
     def open(self, start):
         self.close()
-        self.process = ffmpeg(self.path, self.track, "-ac", "6", "-ar", str(RATE), start=start / RATE)
+        self.process = ffmpeg(self.path, start / RATE, "-map", f"0:a:{self.track}", "-ac", str(CHANNELS), "-ar", str(RATE),
+                              "-f", "f32le", "-", stdout=subprocess.PIPE)
         self.first, self.sound = start, self.sound[:0]
 
     def close(self):
@@ -93,14 +111,10 @@ def sharpen(x):
     return np.diff(x, prepend=x[:1])
 
 
-def candidates(low, stereo, hint=None, around=40, count=4):
+def candidates(film, stereo, count=4):
     """The places of the film which look the most like this sound: [(likeness, frame)]."""
-    step = RATE // LOW
+    step, low, first = RATE // LOW, film.low, film.low_first
     needle = sharpen(fewer(stereo.mean(1), step))
-    first = 0
-    if hint is not None:
-        first = max(0, int((hint - around) * LOW))
-        low = low[first : int((hint + around) * LOW) + len(needle)]
     if len(low) <= len(needle) or np.sqrt(np.mean(needle**2)) < QUIET / 10:
         return []
     found, likeness = [], correlate(needle, sharpen(low))
@@ -160,8 +174,6 @@ class Follower:
 
     def __init__(self, films):
         self.films = films  # the sound tracks this may come from
-        self.hint = None  # seconds, from the player or Plex
-        self.around = 40
         self.next = None  # where the film should be for the next chunk
         self.near = None  # seconds, when it should be within 3 s: after a pause, or told by the player
         self.film = None  # the one being followed
@@ -193,7 +205,7 @@ class Follower:
             self.fresh = False
         good = self.check(six, stereo)
         old = None
-        if self.slipped(good):
+        if self.slipped(good, len(stereo)):
             old, six = six, self.film.read(self.next, len(stereo))
             good = self.check(six, stereo)
         self.next += len(stereo)
@@ -202,7 +214,7 @@ class Follower:
             ramp = np.minimum(1, np.arange(len(six), dtype=np.float32) / FADE)[:, None]
             six = old * (1 - ramp) + six * ramp
         gain = self.mix.gain
-        if not good and self.bad >= 10:
+        if not good and self.bad >= 10:  # chunks of 100 ms
             self.say("lost")
             recent = self.recent[-self.bad * len(stereo) :]
             self.restart()
@@ -219,15 +231,15 @@ class Follower:
             share[:length] = ramp if good else 1 - ramp
         return share
 
-    def slipped(self, good):
+    def slipped(self, good, n):
         """The player dropped or repeated a few samples, or its clock differs: follow it."""
         self.checks += 1
         if good and self.checks % 10:
             return False
-        heard = self.recent[-RATE // 2 if good else -RATE // 10 :]
+        heard = self.recent[-RATE // 2 if good else -n :]
         if np.sqrt(np.mean(heard**2)) < 10 * QUIET:
             return False
-        ends = self.next + RATE // 10
+        ends = self.next + n
         frame, likeness = refine(self.film, heard, ends - len(heard), 4 if good else RATE // 20)
         off = frame + len(heard) - ends
         if not off or likeness < 0.8:
@@ -268,11 +280,9 @@ class Follower:
         heard = self.recent
         found = []
         for film in self.films:
-            places = candidates(film.low, heard, self.hint, self.around) if self.hint is not None else []
-            if not places or places[0][0] < 0.6:
-                places = candidates(film.low, heard) or places
-            for _, frame in places:
-                found.append((*self.measure(film, heard, frame), film))
+            found += [(likeness, frame, film) for likeness, frame in candidates(film, heard)]
+        found.sort(key=lambda f: -f[0])
+        found = [(*self.measure(film, heard, frame), film) for likeness, frame, film in found[:8] if likeness > found[0][0] - 0.2]
         found.sort(key=lambda f: f[0])
         if not found or found[0][0] > SAME:
             return False

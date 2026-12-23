@@ -17,7 +17,7 @@ class Memory:
 
     def __init__(self, sound):
         self.sound = sound.astype(np.float32)
-        self.low = fewer(self.sound.mean(1), RATE // LOW)
+        self.low, self.low_first = fewer(self.sound.mean(1), RATE // LOW), 0
 
     def read(self, start, count):
         part = self.sound[max(0, start) : max(0, start + count)]

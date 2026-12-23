@@ -96,6 +96,21 @@ downloads Plexamp from Plex at its first start, it is not in the image. In **Rou
 IP address of airplay-router. In **Claim token**, put a token from <https://www.plex.tv/claim> just before the
 first start: it is valid for 4 minutes. Not tested yet with a real account.
 
+## Films in 5.1: a trial, listening only
+
+AirPlay brings films in stereo, but Plex has the file, with its 5.1. This first step only checks that the
+router can recognise which moment of which track it receives. **The sound doesn't change.** How it works
+and what comes next: [docs/surround.md](docs/surround.md).
+
+1. In the receiver's settings, fill in **Plex address** and **Plex token**
+   ([how to find it](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)).
+2. On the receiver's page, tick **Recognise the film, listening only**.
+3. Watch a film of your Plex library through the router, with an app that tells Plex what it plays.
+
+The page says how much of the film was recognised, the full report has the details. Neither has the title.
+The router reads the original file from Plex while you watch, as a second viewer would. The recognition is
+a separate program with a low priority: if it fails, the sound goes on.
+
 ## Titles for other apps
 
 The receiver gives what plays, for [wiim-volsync](https://github.com/gregbny/wiim-volsync) for example:

@@ -19,6 +19,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import ear
 import inputs
 import relay
 
@@ -309,14 +310,17 @@ class Probe:
         self.router = inputs.Router(self.forwarder, self.add_log, run_dir) if SENDER else None
         self.inputs_file = data_dir / "inputs.json"
         self.spotify = False  # Spotify Connect is on
+        self.ear = ear.Ear(os.environ.get("PLEX_URL", "").strip(), os.environ.get("PLEX_TOKEN", "").strip(), self.add_log)
+        self.films = False  # recognise the films, without changing the sound
         self.services = None
         self.load()
         self.write_latency()
 
     def load(self):
         try:
-            self.spotify = json.loads(self.inputs_file.read_text())["spotify"] is True
-        except (OSError, ValueError, KeyError, TypeError):
+            saved = json.loads(self.inputs_file.read_text())
+            self.spotify, self.films = saved.get("spotify") is True, saved.get("films") is True
+        except (OSError, ValueError, AttributeError):
             pass
         try:
             saved = json.loads(self.file.read_text())
@@ -330,7 +334,7 @@ class Probe:
 
     def save(self):
         sessions = self.all_sessions()
-        self.inputs_file.write_text(json.dumps({"spotify": self.spotify}))
+        self.inputs_file.write_text(json.dumps({"spotify": self.spotify, "films": self.films}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
             json.dumps({"announced": self.announced, "label": self.label, "sessions": sessions})
@@ -444,11 +448,13 @@ class Probe:
             self.clear()
         elif path == "/api/control" and self.router:
             self.router.control(values.get("action"))
-        elif path == "/api/inputs" and self.router and type(values.get("spotify")) is bool:
+        elif path == "/api/inputs" and self.router and any(type(values.get(k)) is bool for k in ("spotify", "films")):
             with self.lock:
-                self.spotify = values["spotify"]
+                self.spotify, self.films = [values[k] if type(values.get(k)) is bool else old
+                                            for k, old in (("spotify", self.spotify), ("films", self.films))]
                 self.save()
             self.services.switch("spotify", self.spotify)
+            self.ear.switch(self.films)
         else:
             return False
         return True
@@ -480,6 +486,7 @@ class Probe:
                 "sender": SENDER,
                 "spotify": self.spotify,
                 "plexamp": bool(self.router and "plexamp" in self.router.sources and self.router.sources["plexamp"].address),
+                "films": self.ear.state(),
                 "playing": self.now(),
                 "now": time.time(),
                 "sessions": self.all_sessions(),
@@ -499,7 +506,7 @@ class Probe:
                 )
                 lines.append(f"   sender={json.dumps(s['sender'], ensure_ascii=False)}")
                 lines.append(f"   stream={json.dumps(s['stream'], ensure_ascii=False)}")
-            return "\n".join([*lines, "", "--- log ---", *self.log,
+            return "\n".join([*lines, *self.ear.lines(), "", "--- log ---", *self.log,
                               "", "--- control connections (-> from the sender) ---", *list(self.wire.lines),
                               "", "--- other data from the sender, in kB per second ---", *self.wire.audio_lines(), ""])
 
@@ -678,6 +685,9 @@ def main():
     write_avahi_config(interface, "airplay-router")
     write_receiver_config()
     if probe.forwarder:
+        probe.forwarder.ear = probe.ear
+        probe.ear.start()
+        probe.ear.switch(probe.films)
         probe.forwarder.start("/run/probe/audio")
         probe.add_log("probe", f"relaying to the sender {SENDER}")
         spotify = inputs.Spotify(probe.router, RUN_DIR)

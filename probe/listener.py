@@ -1,0 +1,242 @@
+"""Listens to what AirPlay brings and recognises the film Plex says is playing. Changes no sound.
+
+A program of its own, started by ear.py: if it is slow or fails, the sound doesn't know. It takes the
+relay's audio records on its input and writes one JSON object per line on its output.
+"""
+
+import json
+import os
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import numpy as np
+
+import relay
+from surround import LOW, QUIET, RATE, Film, Follower, low_rate
+
+NS = 1_000_000_000
+POLL_SECONDS = 3
+MAX_TRACKS = 6
+WINDOWS = ((20, 40), (90, 120))  # seconds before and after where Plex says the film is
+IN_TIME_NS = 600_000_000  # what the speakers need before the play time
+
+
+class Plex:
+    """What it says is playing, and where the file is."""
+
+    def __init__(self, address, token=""):
+        if "://" not in address:
+            address = "http://" + address
+        parts = urllib.parse.urlsplit(address)
+        self.address = f"{parts.scheme}://{parts.netloc}" + ("" if parts.port or parts.scheme == "https" else ":32400")
+        self.token = token
+        self.since = {}  # session: (offset it gave, when it changed)
+
+    def ask(self, path):
+        headers = {"Accept": "application/json", **({"X-Plex-Token": self.token} if self.token else {})}
+        with urllib.request.urlopen(urllib.request.Request(self.address + path, headers=headers), timeout=5) as answer:
+            return json.loads(answer.read())["MediaContainer"]
+
+    def watching(self):
+        """[{key, app, playing, offset, at}], those that play first."""
+        found = []
+        for item in self.ask("/status/sessions").get("Metadata", []):
+            if item.get("type") not in ("movie", "episode", "clip") or not item.get("ratingKey"):
+                continue
+            player, now = item.get("Player", {}), time.monotonic_ns()
+            session = str(item.get("sessionKey") or item["ratingKey"])
+            offset, playing = int(item.get("viewOffset") or 0) / 1000, player.get("state") != "paused"
+            before = self.since.get(session)
+            if not before or before[0] != offset or not playing:
+                self.since[session] = (offset, now)
+            offset, at = self.since[session]
+            found.append({"key": str(item["ratingKey"]), "app": player.get("product", "?"), "playing": playing, "offset": offset, "at": at})
+        return sorted(found, key=lambda s: not s["playing"])
+
+    def file(self, key):
+        """(address of the original file, its sound tracks)"""
+        item = self.ask(f"/library/metadata/{urllib.parse.quote(key, safe='')}")["Metadata"][0]
+        media = sorted(item["Media"], key=lambda m: not m.get("selected"))[0]
+        part = sorted(media["Part"], key=lambda p: not p.get("selected"))[0]
+        tracks = sorted((s for s in part.get("Stream", []) if s.get("streamType") == 2 and "index" in s), key=lambda s: s["index"])
+        query = {"download": 1, **({"X-Plex-Token": self.token} if self.token else {})}
+        return f"{self.address}{part['key']}?{urllib.parse.urlencode(query)}", [
+            {"codec": s.get("codec", "?"), "channels": s.get("channels"), "language": s.get("languageCode", "?")} for s in tracks][:MAX_TRACKS]
+
+
+def position(session, when):
+    """Where the film should be at this time, in seconds, by what Plex last said."""
+    return session["offset"] + ((when - session["at"]) / NS if session["playing"] else 0)
+
+
+class Watched:
+    """One film: what is recognised of it, in numbers."""
+
+    def __init__(self, number, session, path, tracks):
+        self.number, self.app, self.key, self.path, self.tracks = number, session["app"], session["key"], path, tracks
+        self.films = [Film(path, i) for i in range(len(tracks))]
+        self.follower = Follower(self.films)
+        self.window, self.size = None, 0
+        self.heard = self.matched = self.in_time = 0  # frames that are not silence
+        self.first = self.plex_off = None
+        self.errors, self.energy = np.zeros(2), np.zeros(6)
+        self.reading = 0.0  # seconds spent on the last read of the file
+
+    def look(self, at):
+        """Reads the file around this moment, further away if it was not there."""
+        inside = self.window and self.window[0] + 15 < at < self.window[1] - 25
+        if inside and (self.size == len(WINDOWS) or self.follower.audible < 12 * RATE * self.size):
+            return
+        self.size = min(self.size + 1, len(WINDOWS)) if inside else 1
+        before, after = WINDOWS[self.size - 1]
+        self.window = max(0, at - before), at + after
+        begin = time.monotonic()
+        for film, low in zip(self.films, low_rate(self.path, range(len(self.films)), *self.window)):
+            film.low, film.low_first = low, int(self.window[0] * LOW)
+        self.reading = time.monotonic() - begin
+        self.follower.due = 0
+
+    def push(self, stereo, start, session):
+        follower = self.follower
+        if follower.next is None and np.sqrt(np.mean(stereo**2)) > QUIET:
+            self.look(position(session, start))
+        said = len(follower.log)
+        six, share = follower.push(stereo)
+        if np.sqrt(np.mean(stereo**2)) > QUIET:
+            self.heard += len(stereo)
+            if share.min() == 1:
+                self.matched += len(stereo)
+                self.in_time += len(stereo) * (start - time.monotonic_ns() > IN_TIME_NS)
+                self.errors += follower.mix.differs(six / follower.mix.gain, stereo)
+                self.energy += np.sum(six**2, axis=0)
+        if len(follower.log) > said and follower.log[-1][1] != "lost":
+            self.plex_off = position(session, start + len(stereo) * NS // RATE) - follower.next / RATE
+            if self.first is None:
+                self.first = self.heard / RATE
+        return follower.log[said:]
+
+    def numbers(self):
+        level = 10 * np.log10(self.energy / max(1, self.matched) + 1e-12)
+        track = self.films.index(self.follower.film) if self.follower.film else None
+        return {
+            "number": self.number, "app": self.app, "tracks": self.tracks, "track": track,
+            "now": self.follower.next is not None, "heard": round(self.heard / RATE), "matched": round(self.matched / RATE),
+            "in_time": round(self.in_time / RATE), "first": self.first and round(self.first, 1),
+            "found": sum(e[1] != "lost" for e in self.follower.log), "lost": sum(e[1] == "lost" for e in self.follower.log),
+            "slips": self.follower.slips, "plex_off": self.plex_off and round(self.plex_off, 1), "reading": round(self.reading, 1),
+            "error": round(float(self.errors[0] / self.errors[1]), 4) if self.errors[1] else None,
+            "gain": round(float(self.follower.mix.gain), 2), "levels": [round(float(x)) for x in level] if self.matched else None,
+        }
+
+    def close(self):
+        for film in self.films:
+            film.close()
+
+
+class Listener:
+    def __init__(self, plex, say):
+        self.plex, self.say = plex, say
+        self.sessions = []
+        self.trouble = None
+        self.watched = None
+        self.number = 0
+        self.expected = None
+        self.last_sound = -60.0
+        self.told = 0.0
+        self.refused = {}  # films whose file could not be read, and when
+
+    def poll(self):
+        while True:
+            if time.monotonic() - self.last_sound < 15:
+                self.refresh()
+            time.sleep(POLL_SECONDS if self.sessions else 1)
+
+    def refresh(self):
+        try:
+            self.sessions, trouble = self.plex.watching(), None
+        except urllib.error.HTTPError as error:  # not the address: it could tell the token
+            self.sessions, trouble = [], f"Plex answers {error.code}"
+        except (OSError, ValueError, KeyError) as error:
+            self.sessions, trouble = [], f"Plex: {getattr(error, 'reason', None) or type(error).__name__}"
+        if trouble != self.trouble and trouble:
+            self.say(log=trouble)
+        self.trouble = trouble
+
+    def status(self):
+        if self.trouble:
+            return "trouble"
+        if not self.sessions:
+            return "nothing"
+        return "recognised" if self.watched and self.watched.follower.next is not None else "searching"
+
+    def choose(self):
+        """The film to compare with. With several, the next one when this one can't be recognised."""
+        usable = [s for s in self.sessions if time.monotonic() - self.refused.get(s["key"], -600) > 300]
+        if not usable:
+            return None
+        current = next((s for s in usable if self.watched and s["key"] == self.watched.key), None)
+        stuck = current and self.watched.follower.next is None and self.watched.follower.audible > 40 * RATE
+        if current and not (stuck and len(usable) > 1):
+            return current
+        return usable[(usable.index(current) + 1) % len(usable)] if current else usable[0]
+
+    def hear(self, start, audio):
+        self.last_sound = time.monotonic()
+        stereo = np.frombuffer(audio, np.int16).reshape(-1, 2).astype(np.float32) / 32768
+        jumped = self.expected is not None and abs(start - self.expected) > 50_000_000
+        self.expected = start + len(stereo) * NS // RATE
+        session = self.choose()
+        if not session:
+            return self.tell()
+        if not self.watched or self.watched.key != session["key"]:
+            if self.watched:
+                self.say(film=self.watched.numbers())
+                self.watched.close()
+                self.watched = None
+            try:
+                path, tracks = self.plex.file(session["key"])
+                if not tracks:
+                    raise ValueError("no sound track")
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                self.refused[session["key"]] = time.monotonic()
+                return self.say(log=f"film: no file from Plex ({type(error).__name__} {getattr(error, 'code', '')})")
+            self.number += 1
+            self.watched = Watched(self.number, session, path, tracks)
+            self.say(log=f"film {self.number}: {session['app']}, tracks {tracks}")
+        elif jumped:
+            self.watched.follower.restart()
+        w = self.watched
+        for _, what, track, at, more in w.push(stereo, start, session):
+            self.say(log=f"film {w.number}: {what} at {at:.1f} s, track {track}, after {w.heard / RATE:.1f} s of sound"
+                     + (f", difference {more['error']:.4f}, Plex {w.plex_off:+.1f} s off" if more else ""))
+            self.told = 0
+        self.tell()
+
+    def tell(self):
+        if time.monotonic() - self.told > 5:
+            self.told = time.monotonic()
+            self.say(status=self.status(), **({"film": self.watched.numbers()} if self.watched else {}))
+
+
+def main():
+    os.nice(15)
+    output, lock = sys.stdout, threading.Lock()
+
+    def say(**values):
+        with lock:
+            print(json.dumps(values), file=output, flush=True)
+
+    listener = Listener(Plex(os.environ["PLEX_URL"], os.environ.get("PLEX_TOKEN", "")), say)
+    threading.Thread(target=listener.poll, daemon=True).start()
+    source = sys.stdin.buffer
+    while len(head := source.read(relay.RECORD.size)) == relay.RECORD.size:
+        _, length, start = relay.RECORD.unpack(head)
+        listener.hear(start, source.read(length))
+
+
+if __name__ == "__main__":
+    main()

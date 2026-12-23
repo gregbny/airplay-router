@@ -7,19 +7,19 @@ import numpy as np
 
 sys.path[:0] = [str(Path(__file__).parent)]
 trial = __import__("try")
-from surround import RATE, Film  # noqa: E402
+from surround import RATE, candidates  # noqa: E402
 
 path = Path(sys.argv[1]) / "film.mkv"
-films = [Film(path, 0), Film(path, 1)]
+films = trial.films_of(path)
 rng = np.random.default_rng(3)
 SECONDS = 40
 
 
-def show(name, start, sound, hint=None, track=0, truth=None):
+def show(name, start, sound, truth=None):
     """truth: seconds in the film for each chunk. By default the sound goes on from `start`."""
     for f in films:
         f.close()
-    f, shares, positions, slowest = trial.run(films, sound, hint)
+    f, shares, positions, slowest = trial.run(films, sound)
     truth = truth or [start + i / 10 for i in range(len(shares))]
     at = [None if p is None else p + i / 10 for i, p in enumerate(positions)]
     offs = [(p - t) * 1000 for p, t, s in zip(at, truth, shares) if p is not None and s > 0]
@@ -37,7 +37,7 @@ if group.startswith("random"):  # anywhere, no hint
     rng = np.random.default_rng(int(group[6:]))
     for start in rng.uniform(0, 1740, 14):
         start = round(float(start), 3)
-        show("random", start, trial.received(path, 0, start, SECONDS), hint=start + rng.uniform(-12, 12) if rng.random() < 0.5 else None)
+        show("random", start, trial.received(path, 0, start, SECONDS))
 elif group == "players":
     start = 271.3  # talk and music
     pan = "pan=stereo|FL=FL+0.5*FC+0.5*LFE+0.5*SL|FR=FR+0.5*FC+0.5*LFE+0.5*SR"
@@ -78,14 +78,12 @@ elif group == "cost":
     import time
     film = films[0]
     film.low = np.concatenate([film.low + 1e-3 * rng.standard_normal(len(film.low)).astype(np.float32) for _ in range(4)])
-    from surround import candidates
     x = trial.received(path, 0, 271.3, 15)
     for seconds in (3, 15):
         begin = time.perf_counter()
-        candidates(film.low, x[: seconds * RATE])
+        candidates(film, x[: seconds * RATE])
         print(f"search of {seconds} s in {len(film.low) / 2100 / 3600:.1f} h: {time.perf_counter() - begin:.1f} s")
     follower, spent = trial.Follower(films[:1]), []
-    follower.hint = 271
     for at in range(0, len(x) - 4410, 4410):
         begin = time.perf_counter()
         follower.push(x[at : at + 4410])
@@ -96,8 +94,8 @@ elif group == "players2":
     x = trial.received(path, 0, start, SECONDS)
     show("mono", start, np.repeat(x.mean(1, keepdims=True), 2, 1))
     show("left and right swapped", start, x[:, ::-1])
-    show("English", start, trial.received(path, 1, start, SECONDS), track=1)
-    show("English, talk only", 3.3, trial.received(path, 1, 3.3, SECONDS), track=1)
+    show("English", start, trial.received(path, 1, start, SECONDS))
+    show("English, talk only", 3.3, trial.received(path, 1, 3.3, SECONDS))
     volume = np.where(np.arange(len(x)) < len(x) // 2, 1, 0.2)[:, None].astype(np.float32)
     show("volume changes", start, x * volume)
 elif group == "events":

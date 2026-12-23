@@ -57,8 +57,22 @@ jobs:
       - run: tests/inputs.sh airplay-router:test airplay-router:plexamp
         timeout-minutes: 12
 
+  films:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: airplay-router:test
+          cache-from: type=gha
+      - run: tests/films.sh airplay-router:test
+        timeout-minutes: 8
+
   publish:
-    needs: [airplay, inputs]
+    needs: [airplay, inputs, films]
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     steps:

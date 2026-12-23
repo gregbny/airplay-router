@@ -50,6 +50,14 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:2
       <p class="soft" data-t="sourcesHelp"></p>
       <a class="button" id="speakers" data-t="speakers"></a>
     </section>
+    <section>
+      <h2 data-t="films"></h2>
+      <label class="source"><input type="checkbox" id="listen"><span data-t="listen"></span></label>
+      <p class="soft" id="filmsHelp"></p>
+      <p id="filmsStatus" role="status"></p>
+      <div id="filmsList"></div>
+      <a class="button" href="/report.txt" target="_blank" data-t="report"></a>
+    </section>
   </div>
   <details id="measure" style="margin-top:20px"><summary data-t="measure"></summary>
   <section aria-live="off">
@@ -86,6 +94,10 @@ const T = {
     sources:"Sources", spotify:"Spotify Connect (Premium)", plexampOn:"✓ Plexamp connected", plexampOff:"– Plexamp: its container isn't connected",
     sourcesHelp:"The last one that starts is heard, the others are paused. Only AirPlay keeps the picture in sync.", speakers:"Speakers, sound and profiles", measure:"AirPlay measurements",
     nothing:"Nothing is playing.", untitled:"Sound without a title", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", plexamp:"Plexamp" },
+    films:"5.1 films (trial)", listen:"Recognise the film, listening only", noPlex:"Set the Plex address in the container's settings first.",
+    filmsHelp:"The router looks for the sound it receives in the file on Plex, and writes the result down. What you hear doesn't change.",
+    filmStates:{ idle:"", nothing:"Plex says that no film is playing.", searching:"Looking for the place in the film…", recognised:"Film recognised.", trouble:"Plex doesn't answer as expected, see the log." },
+    film:"Film", recognised:"recognised", ofTime:"of the time", found:"first found after", unknown:"not recognised so far", noSurround:"stereo track",
     now:"Current stream", idle:"No audio at the moment.", label:"What are you testing?",
     labelHelp:"Fill this in before you select the speaker. The name goes to the next stream.",
     noplay:"Stream open, but the order to play never arrived.", stuck:"Nothing playable: the audio is dated too far ahead.", early:"dated too far ahead", gaps:"holes", cut:"connection cut",
@@ -100,6 +112,10 @@ const T = {
     sources:"Sources", spotify:"Spotify Connect (Premium)", plexampOn:"✓ Plexamp connecté", plexampOff:"– Plexamp : son conteneur n'est pas connecté",
     sourcesHelp:"La dernière lancée s'entend, les autres sont mises en pause. Seul AirPlay garde l'image et le son synchro.", speakers:"Enceintes, son et profils", measure:"Mesures AirPlay",
     nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", plexamp:"Plexamp" },
+    films:"Films en 5.1 (essai)", listen:"Reconnaître le film, écoute seulement", noPlex:"Renseigne d'abord l'adresse de Plex dans les réglages du conteneur.",
+    filmsHelp:"Le routeur cherche le son reçu dans le fichier sur Plex et note le résultat. Ce que tu entends ne change pas.",
+    filmStates:{ idle:"", nothing:"D'après Plex, aucun film n'est en lecture.", searching:"Je cherche l'endroit du film…", recognised:"Film reconnu.", trouble:"Plex ne répond pas comme prévu, voir le journal." },
+    film:"Film", recognised:"reconnu", ofTime:"du temps", found:"trouvé au bout de", unknown:"pas encore reconnu", noSurround:"piste stéréo",
     now:"Flux en cours", idle:"Pas de son pour le moment.", label:"Que testes-tu ?",
     labelHelp:"À remplir avant de choisir l'enceinte. Le nom est donné au prochain flux.",
     noplay:"Flux ouvert, mais l'ordre de lecture n'est jamais arrivé.", stuck:"Rien de jouable : le son est daté trop loin dans le futur.", early:"daté trop en avance", gaps:"trous", cut:"connexion coupée",
@@ -129,6 +145,7 @@ $("label").onchange = () => post("/api/settings", { label:$("label").value });
 document.querySelectorAll("#controls button").forEach(b => b.ariaLabel = b.title = t[b.dataset.a]);
 document.querySelectorAll("#controls button").forEach(b => b.onclick = () => post("/api/control", { action:b.dataset.a }));
 $("spotify").onchange = () => post("/api/inputs", { spotify:$("spotify").checked });
+$("listen").onchange = () => post("/api/inputs", { films:$("listen").checked });
 $("clear").onclick = () => confirm(t.confirm) && post("/api/clear", {});
 
 function line(s) {
@@ -147,6 +164,19 @@ function line(s) {
   div.append(row, info);
   return div;
 }
+function showFilms(f) {
+  $("listen").checked = f.on; $("listen").disabled = !f.plex;
+  $("filmsHelp").textContent = f.plex ? t.filmsHelp : t.noPlex;
+  $("filmsStatus").textContent = f.on ? t.filmStates[f.status] || "" : "";
+  $("filmsList").replaceChildren(...f.films.toReversed().slice(0, 5).map(film => {
+    const p = document.createElement("p"), track = film.tracks[film.track];
+    p.className = "soft";
+    p.textContent = [`${t.film} ${film.number}`, film.app, track && `${track.codec.toUpperCase()} ${track.language}`, track?.channels < 3 && t.noSurround,
+      film.first == null ? t.unknown : `${t.recognised} ${Math.round(100 * film.matched / Math.max(1, film.heard))} % ${t.ofTime}`,
+      film.first != null && `${t.found} ${film.first} s`].filter(Boolean).join(" · ");
+    return p;
+  }));
+}
 let relay = null;
 function showRelay(s) {
   if (relay !== s.relay) {  // at the first answer
@@ -163,6 +193,7 @@ function showRelay(s) {
   if (p.artwork && $("art").getAttribute("src") != p.artwork) $("art").src = p.artwork;
   $("art").hidden = !p.artwork;
   $("spotify").checked = s.spotify;
+  showFilms(s.films);
   $("plexamp").textContent = s.plexamp ? t.plexampOn : t.plexampOff;
   $("speakers").href = s.sender.includes(":") ? `http://${s.sender}/` : `http://${s.sender}:8091/`;
 }

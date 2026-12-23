@@ -169,6 +169,7 @@ class Forwarder:
         self.chunks = 0
         self.quiet_until = 0  # play time: the audio due before it is dropped, the sender's container fills in
         self.on_command = lambda command: None  # a button of a speaker
+        self.ear = None  # also gets the audio, see ear.py
         self.router = None  # when there are other sources than AirPlay, see inputs.py
 
     def start(self, pipe):
@@ -193,6 +194,8 @@ class Forwarder:
                             continue
                         if start >= self.quiet_until:
                             self.send(audio_record(start, chunk))
+                            if self.ear:
+                                self.ear.hear(start, chunk)
 
     def paused(self, paused):
         """A realtime stream goes on during a pause, with silence. What it sent before the

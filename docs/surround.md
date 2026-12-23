@@ -1,6 +1,6 @@
 # 5.1 films through a stereo AirPlay stream
 
-A study, on the `surround` branch only: nothing here is used by the published images.
+The first step, listening only, is in the `dev` image. Nothing replaces any sound yet.
 
 AirPlay from a Mac carries stereo. But the film is on the server, with its 5.1. The router recognises
 which moment of the film the stereo comes from, and plays the file's own 5.1 at the same instant.
@@ -8,10 +8,10 @@ which moment of the film the stereo comes from, and plays the file's own 5.1 at 
 
 ## How it works (`probe/surround.py`)
 
-1. **Which film.** IINA (its plugins can send HTTP requests on mpv's events) gives file, track and
-   position; or Plex says what Infuse is playing. This narrows the search, the sound decides.
-2. **Where.** The last seconds received are searched in the film at a low rate, then placed to the
-   sample at the full rate. A place is refused if another one explains the sound nearly as well.
+1. **Which film.** Plex says what is playing, about where, and gives the original file. Only the minutes
+   around that place are read: the file also has the picture, going through all of it would take too long.
+2. **Where.** The last seconds received are searched there at a low rate, then placed to the sample at the
+   full rate. A place is refused if another one explains the sound nearly as well.
 3. **How the stereo was made.** The player's downmix and volume are measured, so that the 5.1 comes out
    as loud as the stereo it replaces.
 4. **Check, then replace.** Every 100 ms chunk is compared before it is replaced. One that differs (jump,
@@ -28,15 +28,23 @@ which moment of the film the stereo comes from, and plays the file's own 5.1 at 
 
 Not known: real films, real players (their decoder, their downmix, Atmos tracks), the server's speed.
 
-## In the router (to do)
+## Listening only (done)
 
-- The follower runs in the receiver's container, between the chunks and the TCP connection. The search
-  must run in its own thread: the stereo goes on meanwhile. Films are mounted read only.
+`probe/ear.py` hands each chunk to `probe/listener.py`, a separate program with a low priority. It asks Plex,
+follows the film and counts. In the report, for each film:
+
+- `heard`, `matched`, `in_time`: seconds with sound, recognised, and recognised early enough to be replaced
+- `first`: seconds of sound before it was found. `found`, `lost`: how many times. `slips`: small corrections
+- `error`: share of the energy that differs from the film. `gain`: volume of the stereo against the film
+- `levels`: dB of front left and right, centre, bass, surrounds left and right, in the 5.1 that would be played
+- `plex_off`: how far Plex was from the truth, in seconds. `reading`: seconds to read the file around a place
+
+## Replacing the sound (to do, if real films are recognised)
+
+- The follower moves between the chunks and the TCP connection, with the search still apart: the stereo goes
+  on meanwhile.
 - The frames grow from 2 to 8 channels: the stereo first, then the 5.1, zeros when there is none, plus the
   share of each. In step by construction. A speaker that uses only the first two behaves as before.
 - OwnTone's `sound_apply()` gets a matrix from 8 channels to 2 for each speaker, instead of 2 to 2:
   front, centre and bass on the WiiM, surrounds on the HomePods, with an adjustable amount of the
   front in them (they are nearly silent during dialogues otherwise).
-
-**First step: listen only.** The follower runs next to the unchanged sound and only reports what it
-recognises, how fast and how well. It answers what is not known without any risk.

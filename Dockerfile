@@ -40,7 +40,7 @@ RUN git init -q /go-librespot && cd /go-librespot \
 FROM alpine:3.23
 RUN apk add --no-cache avahi dbus ffmpeg-libavcodec ffmpeg-libavformat ffmpeg-libavutil \
     ffmpeg-libswresample glib libconfig libgcrypt libplist libsodium libcrypto3 libuuid popt \
-    python3 tini tzdata \
+    ffmpeg py3-numpy python3 tini tzdata \
     confuse ffmpeg-libavfilter ffmpeg-libswscale json-c libcurl libevent libunistring libxml2 \
     protobuf-c sqlite-libs zlib \
     && rm -f /etc/avahi/services/*.service && mkdir -p /run/dbus
