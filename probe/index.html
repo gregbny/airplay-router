@@ -27,7 +27,7 @@ button[aria-pressed=true] { background:var(--accent); border-color:var(--accent)
 .row { display:flex; justify-content:space-between; gap:12px; font-weight:600; }
 .now { display:flex; gap:14px; align-items:center; } .now img { width:96px; height:96px; border-radius:10px; object-fit:cover; background:var(--line); }
 .now strong { display:block; font-size:18px; overflow-wrap:anywhere; } .source { display:flex; align-items:center; gap:10px; min-height:36px; font-weight:400; margin:0; }
-.source input { width:20px; height:20px; margin:0; } summary { cursor:pointer; }
+#controls button { font-size:22px; padding:6px 20px; } .source input { width:20px; height:20px; margin:0; } summary { cursor:pointer; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:260px; overflow:auto; margin:10px 0 0; }
 </style>
 </head>
@@ -39,7 +39,7 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:2
     <section>
       <div class="now"><img id="art" alt="" hidden><div><strong id="track"></strong><span id="artist"></span><div class="soft" id="from"></div></div></div>
       <div class="choices" style="margin:12px 0 0" id="controls">
-        <button data-a="previous" data-t="previous"></button><button data-a="play_pause" data-t="playPause"></button><button data-a="next" data-t="next"></button>
+        <button data-a="previous">⏮︎</button><button data-a="play_pause">⏯︎</button><button data-a="next">⏭︎</button>
       </div>
     </section>
     <section>
@@ -82,7 +82,7 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:2
 <script>
 const T = {
   en: { title:"How far ahead does the audio arrive?", intro:"This test speaker plays nothing. Choose it as the AirPlay output:",
-    titleRelay:"What comes in", introRelay:"Choose this output in your app:", previous:"Previous", playPause:"Play / pause", next:"Next",
+    titleRelay:"What comes in", introRelay:"Choose this output in your app:", previous:"Previous", play_pause:"Play / pause", next:"Next",
     sources:"Sources", spotify:"Spotify Connect (Premium)", plexampOn:"✓ Plexamp connected", plexampOff:"– Plexamp: its container isn't connected",
     sourcesHelp:"The last one that starts is heard, the others are paused. Only AirPlay keeps the picture in sync.", speakers:"Speakers, sound and profiles", measure:"AirPlay measurements",
     nothing:"Nothing is playing.", untitled:"Sound without a title", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", plexamp:"Plexamp" },
@@ -96,7 +96,7 @@ const T = {
     wait:"Measuring…", good:"Enough lead for a relay in sync.", tight:"Tight: wired speakers only, probably.",
     bad:"Not enough lead: the picture would be early.", says:"announced", offline:"The container doesn't answer." },
   fr: { title:"Avec quelle avance le son arrive-t-il ?", intro:"Cette enceinte de test ne joue aucun son. Choisis-la comme sortie AirPlay :",
-    titleRelay:"Ce qui entre", introRelay:"Choisis cette sortie dans ton app :", previous:"Précédent", playPause:"Lecture / pause", next:"Suivant",
+    titleRelay:"Ce qui entre", introRelay:"Choisis cette sortie dans ton app :", previous:"Précédent", play_pause:"Lecture / pause", next:"Suivant",
     sources:"Sources", spotify:"Spotify Connect (Premium)", plexampOn:"✓ Plexamp connecté", plexampOff:"– Plexamp : son conteneur n'est pas connecté",
     sourcesHelp:"La dernière lancée s'entend, les autres sont mises en pause. Seul AirPlay garde l'image et le son synchro.", speakers:"Enceintes, son et profils", measure:"Mesures AirPlay",
     nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", plexamp:"Plexamp" },
@@ -126,6 +126,7 @@ for (const v of [0, 300, 500, 1000, 2000]) {
   $("choices").append(b);
 }
 $("label").onchange = () => post("/api/settings", { label:$("label").value });
+document.querySelectorAll("#controls button").forEach(b => b.ariaLabel = b.title = t[b.dataset.a]);
 document.querySelectorAll("#controls button").forEach(b => b.onclick = () => post("/api/control", { action:b.dataset.a }));
 $("spotify").onchange = () => post("/api/inputs", { spotify:$("spotify").checked });
 $("clear").onclick = () => confirm(t.confirm) && post("/api/clear", {});
