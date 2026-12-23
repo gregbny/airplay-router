@@ -142,8 +142,8 @@ A computer's microphone can tell how late each speaker is on the others, and whi
 
 A speaker may settle a little differently each time: **Find out what makes the delay move** measures 12 times,
 without touching anything, after a pause, after a new connection and a little later. It proposes the middle delay. The results also go to the sender's report.
-The page says so when it can't hear a speaker, or when echoes make the result unsure, but a reflection much
-louder than the direct sound can still mislead it: check with the microphone in another place.
+The first arrival counts, even if a wall sends back a louder one later. The page says so when it can't hear a
+speaker, or when the direct sound is too faint to be sure: move the microphone.
 The level is only a comparison between speakers at the volume of the test, from 500 Hz to 6 kHz: the room, the
 place of the microphone and the HomePod's own processing count. The test sets the speakers' volume, which
 the next stream sets again. If a WiiM's own delay changes, with wiim-volsync's presets for example, measure again.

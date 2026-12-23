@@ -86,6 +86,13 @@ test("reverberation, and a reflection louder than the direct sound", () => {
   }
 });
 
+test("a wall is not taken for the speaker: 30 ms later and louder, for the reference too", () => {
+  for (const wall of [0.9, 1.1, 1.8, 2.5]) {
+    near(measure([{}, { delay: 2, echoes: [[29.6, wall]] }], { noise: 0.004 })[1].delay, 2, 0.2, `wall ${wall}`);
+    near(measure([{ echoes: [[29.6, wall]], tail: 0.2 }, { delay: -3, tail: 0.2 }], { noise: 0.004, ppm: 80 })[1].delay, -3, 0.5, `wall ${wall} of the reference`);
+  }
+});
+
 test("failures are told, not measured", () => {
   const errors = (...args) => measure(...args).map(one => one.error);
   assert.deepEqual(errors([{}, null], { noise: 0.002 }), [undefined, "silent"]);
@@ -93,7 +100,7 @@ test("failures are told, not measured", () => {
   assert.deepEqual(errors([null, {}, {}], { noise: 0.002 }), ["silent", "reference", "reference"]);
   assert.deepEqual(errors([null, null], { noise: 0.1 }), ["silent", "silent"]);
   assert.deepEqual(errors([{}, { db: -20 }], { noise: 0.5 }), [undefined, "silent"]);  // drowned in the noise
-  assert.deepEqual(errors([{}, { echoes: [[8, 1.8]] }]), [undefined, "echo"]);  // which one is the speaker?
+  assert.deepEqual(errors([{}, { echoes: [[8, 4.5]] }]), [undefined, "echo"]);  // which one is the speaker?
   assert.throws(() => listen(new Float32Array(48000 * 9), 48000, PLAN[2]), /mute/);
 });
 
@@ -119,7 +126,7 @@ test("the levels", () => {
 });
 
 test("how far the speakers move between recordings, even where an echo hides when they arrive", () => {
-  const echo = [[3, 0.9], [8, 1.8]], room = [[5, 0.7], [11, 0.5]], phases = ["nothing", "nothing", "pause", "pause"];
+  const echo = [[3, 0.9], [8, 4.5]], room = [[5, 0.7], [11, 0.5]], phases = ["nothing", "nothing", "pause", "pause"];
   // the middle one is the microphone's: a recording doesn't begin at the same time as another
   const recordings = [[0, 0], [0, 0], [6.2, -4], [-20, 9.5]].map(([wiim, other], n) => {
     const { out, rate } = record([{ delay: wiim, echoes: room }, { delay: 12 + other, echoes: echo, db: n - 2 }, { delay: 30, db: -3 }], { noise: 0.004, began: 1.2 + n * 0.0137 });
@@ -135,4 +142,8 @@ test("how far the speakers move between recordings, even where an echo hides whe
   const [, , later] = stability(recordings, ["reconnect", "later", "reconnect", "later"], 0);  // it moved alone from the 3rd to the 4th
   near(later.spreads.later, 26.2, 0.2, "by itself"); near(later.spreads.reconnect, 6.2, 0.2, "after a connection");
   assert.equal(stability(recordings.slice(0, 1), phases, 0)[1].spreads.nothing, null);
+  const other = record([{ echoes: room }, { delay: 12, echoes: [[21, 3], [44, 4]] }, { delay: 30 }], { noise: 0.004 });
+  const [wiimToo, changed, same] = moves([recordings[0], listen(other.out, other.rate, PLAN[3])], 0)[1];
+  assert.deepEqual([wiimToo, changed], [0, null]);  // the room itself has changed: not measured
+  near(same, 0, 0.15, "the others still are");
 });

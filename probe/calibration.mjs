@@ -5,8 +5,12 @@ const HEARD = 0.12;      // likeness (0 to 1) of the recording and the sweep: no
 const ROUNDS = 3;        // needed, that agree within AGREE seconds
 const AGREE = 0.0005;
 const DOUBT = 0.003;     // echoes that make the arrival less certain than this are a failure
-const ECHO = 0.015;      // how long before the loudest arrival the direct sound may be
+const ECHO = 0.06;       // how long before the loudest arrival the direct sound may be, for a way of 20 m more by the walls
+const DIRECT = 0.25;     // what the direct sound has at least, of the loudest arrival's amplitude. The sweep alone makes 0.05
+const NOISE = 6;         // the energy of an arrival, at least, compared with what is heard before
+const DRIFT = 200e-6;    // between the clocks of the speaker and of the microphone, at most
 const AROUND = 0.08;     // what is kept around the arrival, to see how far it moves in another recording
+const SAME = 0.85;       // likeness of a speaker's two recordings, below which nothing is said of its movement
 const ROOM = 0.05;       // the level counts the reflections that the ear adds to the direct sound
 
 const median = list => [...list].sort((a, b) => a - b)[list.length >> 1];
@@ -94,31 +98,48 @@ export function listen(recording, rate, plan) {
       if (sum > score) { score = sum; best = at; }
     }
 
-    const rounds = times.map(time => {
-      const middle = (best + 0.5) * bin + time * rate, top = (from, to) => {
-        let at = Math.max(0, Math.round(from));
-        for (let i = at; i < Math.min(to, found.length); i++) if (found[i] > found[at]) at = i;
-        return at;
-      };
-      const loud = top(middle - 2.5 * bin, middle + 2.5 * bin);
-      if (!(likeness(loud) >= HEARD)) return null;
-      // The direct sound comes first, a reflection may be louder
-      const arrival = part => {
-        let i = Math.max(1, Math.round(loud - ECHO * rate));
-        while (i < loud && !(found[i] >= part * part * found[loud] && found[i] >= found[i - 1] && found[i] > found[i + 1])) i++;
-        return i;
-      };
-      const at = arrival(0.5), sum = (from, to) => found.slice(Math.max(0, Math.round(at + from * rate)), Math.round(at + to * rate)).reduce((a, b) => a + b, 0);
-      return { at: at / rate - time, doubt: (arrival(0.7) - arrival(0.25)) / rate, energy: sum(-0.002, ROOM) - sum(-0.008 - ROOM, -0.01) };
+    const middle = (best + 0.5) * bin, top = (list, from, to) => {
+      let at = Math.max(0, Math.round(from));
+      for (let i = at; i < Math.min(to, list.length); i++) if (list[i] > list[at]) at = i;
+      return at;
+    };
+    const isHeard = times.map(time => likeness(top(found, middle + time * rate - 2.5 * bin, middle + time * rate + 2.5 * bin)) >= HEARD);
+
+    // All the rounds in one: the noise evens out, the arrivals stay. They stay sharp with the right drift.
+    const start = middle - 2 * ECHO * rate, place = (time, drift) => Math.round(start + (time * (1 + drift) - times[0] * drift) * rate);
+    let whole = null, peak = 0, drift = 0;
+    for (let d = -DRIFT; d <= DRIFT * 1.01; d += DRIFT / 8) {
+      const sum = new Float64Array(Math.round(2 * ECHO * rate + 3 * bin));
+      times.forEach((time, k) => { for (let i = 0, at = place(time, d); isHeard[k] && i < sum.length; i++) sum[i] += found[at + i] || 0; });
+      const at = top(sum, 2 * ECHO * rate - 3 * bin, sum.length);
+      if (!whole || sum[at] > whole[peak]) { whole = sum; peak = at; drift = d; }
+    }
+    // The direct sound comes first, and a wall that reflects several sounds at once may be louder. So the first
+    // arrival is the right one. If it is so weak that it is hardly one, nobody knows.
+    const before = whole.slice(0, Math.round(ECHO * rate * 0.9)), quiet = before.reduce((sum, x) => sum + x, 0) / before.length;
+    const arrival = part => {
+      const least = Math.max(part * part * whole[peak], NOISE * quiet);
+      let i = Math.max(1, Math.round(peak - ECHO * rate));
+      while (i < peak && !(whole[i] >= least && whole[i] >= whole[i - 1] && whole[i] > whole[i + 1])) i++;
+      return i;
+    };
+    const direct = arrival(DIRECT), hidden = NOISE * quiet > whole[peak] / 4;  // the noise would hide a direct sound of half the loudest
+    const doubt = (hidden ? 2 * DOUBT : 0) + (arrival(DIRECT * 1.4) - arrival(DIRECT / 1.6)) / rate;
+
+    const rounds = times.map((time, k) => {
+      if (!isHeard[k]) return null;
+      const near = place(time, drift) + direct, at = top(found, near - rate / 1000, near + rate / 1000 + 1);
+      const sum = (from, to) => found.slice(Math.max(0, Math.round(at + from * rate)), Math.round(at + to * rate)).reduce((a, b) => a + b, 0);
+      return { at: at / rate - time, energy: sum(-0.002, ROOM) - sum(-0.008 - ROOM, -0.01) };
     });
 
     const good = rounds.filter(r => r);
     // The room's answer: which reflection is the loudest may change, the whole hardly does
-    const from = Math.round((best + 0.5) * bin - AROUND * rate), answer = new Float64Array(Math.round(2 * AROUND * rate));
+    const from = Math.round(middle - AROUND * rate), answer = new Float64Array(Math.round(2 * AROUND * rate));
     rounds.forEach((r, k) => { for (let i = 0, at = from + Math.round(times[k] * rate); r && i < answer.length; i++) answer[i] += Math.sqrt(Math.max(0, found[at + i] || 0)); });
     if (good.length < ROUNDS) return { heard: false, likeness: score / times.length };
     return {
-      answer, from, rate, heard: true, likeness: score / times.length, arrivals: rounds.map(r => r && r.at), doubt: median(good.map(r => r.doubt)),
+      answer, from, rate, heard: true, likeness: score / times.length, arrivals: rounds.map(r => r && r.at), doubt,
       level: loudest < 0.99 ? 10 * Math.log10(Math.max(1e-12, median(good.map(r => r.energy)))) : null,
     };
   });
@@ -155,6 +176,8 @@ function shift(before, after) {
   const look = (from, to, step) => { for (let lag = from; lag <= to; lag += step) { const sum = fit(lag); if (sum > score) { score = sum; best = lag; } } };
   look(-most, most, 4);
   look(best - 4, best + 4, 1);
+  const own = list => list.reduce((sum, x) => sum + x * x, 0);
+  if (score < SAME * Math.sqrt(own(a) * own(b))) return null;  // the room answered otherwise: something else has moved
   return (after.from - before.from + best) / rate * 1000;
 }
 
@@ -163,7 +186,9 @@ function shift(before, after) {
 export function moves(recordings, reference) {
   return recordings.map(speakers => speakers.map((one, k) => {
     const pairs = [[recordings[0][k], one], [recordings[0][reference], speakers[reference]]];
-    return pairs.flat().every(s => s.heard) ? shift(...pairs[0]) - shift(...pairs[1]) : null;
+    if (!pairs.flat().every(s => s.heard)) return null;
+    const [own, its] = pairs.map(pair => shift(...pair));
+    return own === null || its === null ? null : own - its;
   }));
 }
 
