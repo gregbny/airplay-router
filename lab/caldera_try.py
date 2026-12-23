@@ -1,9 +1,8 @@
 import array, os, subprocess, sys, threading, time, urllib.parse, urllib.request
 sys.path.insert(0, "/t")
 import plex_music
-plex_music.make()
-server = plex_music.ThreadingHTTPServer(("", 32400), plex_music.Handler)
-threading.Thread(target=server.serve_forever, daemon=True).start()
+plex_music.serve()
+subprocess.run("strings -n 6 /c/bin/caldera-music | grep -iE 'libcurl/|mbedtls|openssl [0-9]|/etc/(ssl|pki)|SSL_CERT' | sort -u | head -20", shell=True)
 os.makedirs("/run/plexamp", exist_ok=True); os.mkfifo("/run/plexamp/audio")
 pipe = os.open("/run/plexamp/audio", os.O_RDWR)
 import fcntl; fcntl.fcntl(pipe, 1031, 16384)

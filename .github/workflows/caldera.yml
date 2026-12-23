@@ -9,10 +9,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           docker build -q -t base plexamp
-          docker run -d --name trial --entrypoint sleep base infinity
-          docker exec trial sh -c 'apt-get update -qq; apt-get install -y -qq curl flac procps >/dev/null 2>&1; mkdir -p /c /data /t; curl -fsSL https://releases.caldera.homes/music/headless/v1.1.0/caldera-music-1.1.0-linux-x86_64.tar.gz | tar xz -C /c'
+          docker run -d --name trial --add-host plex.tv:127.0.0.1 --add-host clients.plex.tv:127.0.0.1 --entrypoint sleep base infinity
+          docker exec trial sh -c 'apt-get update -qq; apt-get install -y -qq curl flac procps binutils >/dev/null 2>&1; mkdir -p /c /data /t; curl -fsSL https://releases.caldera.homes/music/headless/v1.1.0/caldera-music-1.1.0-linux-x86_64.tar.gz | tar xz -C /c'
           docker cp tests/plex_music.py trial:/t/; docker cp lab/caldera_try.py trial:/t/
-          docker network disconnect bridge trial
           echo "=== begin"
           docker exec trial timeout 100 python3 -u /t/caldera_try.py
           echo "=== end"

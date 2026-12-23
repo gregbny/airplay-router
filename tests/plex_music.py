@@ -2,9 +2,10 @@
 import json
 import math
 import re
+import ssl
 import struct
 import subprocess
-import sys
+import threading
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -61,9 +62,17 @@ class Handler(BaseHTTPRequestHandler):
                           "playQueueTotalCount": 2, "playQueueVersion": 1, "playQueueShuffled": False, "Metadata": [track(1), track(2)]}
             elif found := re.match(r"/library/metadata/(\d+)$", path):
                 answer = {"size": 1, "Metadata": [track(int(found[1]))]} if int(found[1]) in TONES else {"size": 0}
+            elif path == "/api/v2/resources":  # plex.tv's part: where the server is
+                answer = [{"name": "Test", "product": "Plex Media Server", "productVersion": "1.40.0.0", "platform": "Linux",
+                           "provides": "server", "clientIdentifier": MACHINE, "accessToken": "not-a-token", "owned": True,
+                           "presence": True, "httpsRequired": False, "publicAddress": "127.0.0.1", "publicAddressMatches": True,
+                           "connections": [{"protocol": "http", "address": "127.0.0.1", "port": 32400, "local": True,
+                                            "relay": False, "IPv6": False, "uri": "http://127.0.0.1:32400"}]}]
             elif path == "/library/sections":
                 answer = {"size": 1, "Directory": [{"key": "1", "type": "artist", "title": "Music", "uuid": "u"}]}
-            if "json" in (self.headers.get("Accept") or ""):
+            if path.startswith("/api/v2/"):
+                body = json.dumps(answer).encode()
+            elif "json" in (self.headers.get("Accept") or ""):
                 body = json.dumps({"MediaContainer": answer}).encode()
             else:
                 body, content = xml("MediaContainer", answer).replace("Metadata", "Track").encode(), "text/xml"
@@ -86,6 +95,16 @@ def play(ask, number=1):
                protocol="http", address="127.0.0.1", port=32400, token="not-a-token", offset=0)
 
 
-if __name__ == "__main__":
+def serve():
+    """The server, and plex.tv: the container's /etc/hosts sends it here, with a certificate made on the spot."""
     make()
-    ThreadingHTTPServer(("", 32400), Handler).serve_forever()
+    names = "subjectAltName=DNS:plex.tv,DNS:*.plex.tv"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=plex.tv", "-addext", names,
+                    "-keyout", "/tmp/key.pem", "-out", "/usr/local/share/ca-certificates/test.crt"], check=True, capture_output=True)
+    subprocess.run(["update-ca-certificates"], check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/usr/local/share/ca-certificates/test.crt", "/tmp/key.pem")
+    secure = ThreadingHTTPServer(("", 443), Handler)
+    secure.socket = context.wrap_socket(secure.socket, server_side=True)
+    for server in (secure, ThreadingHTTPServer(("", 32400), Handler)):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
