@@ -2,14 +2,18 @@ name: Caldera trial
 on:
   push:
     branches: [caldera]
-permissions:
-  contents: read
 jobs:
   look:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - run: |
-          docker build -t base plexamp
-          docker run --rm --entrypoint bash -v "$PWD/lab:/lab:ro" base /lab/caldera.sh
+          docker build -q -t base plexamp
+          docker run -d --name c --entrypoint sleep base infinity
+          docker exec c sh -c 'apt-get update -qq; apt-get install -y -qq curl flac procps >/dev/null 2>&1; mkdir -p /c /data /t; curl -fsSL https://releases.caldera.homes/music/headless/v1.1.0/caldera-music-1.1.0-linux-x86_64.tar.gz | tar xz -C /c'
+          docker cp tests/plex_music.py c:/t/; docker cp lab/caldera_try.py c:/t/
+          docker network disconnect bridge c
+          echo "=== begin"
+          docker exec c timeout 100 python3 -u /t/caldera_try.py
+          echo "=== end"
+        timeout-minutes: 5
