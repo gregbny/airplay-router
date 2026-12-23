@@ -417,7 +417,7 @@ class Sender:
         elif path == "/api/calibration" and values.get("stop"):
             self.end_calibration()
         elif path == "/api/calibration" and type(values.get("measured")) is str:  # for the report
-            self.add_log("sender", "calibration: " + " ".join(values["measured"].split())[:1500])
+            self.add_log("sender", "calibration: " + " ".join(values["measured"].split())[:4000])
         elif path == "/api/calibration" and type(values.get("volume")) is int and 0 < values["volume"] <= 60:
             self.calibrate(values["volume"], values.get("before"), values.get("more") is True)
         else:

@@ -128,7 +128,8 @@ function told() {
   const of = results => compare(results, speakers.findIndex(x => x.id == reference)).map((one, k) => `${speakers[k].name} (${number(speakers[k].offset_ms)}) `
     + (one.error || `${number(one.delay)} ms ±${number(one.doubt)} ${one.level === null ? "" : `${number(one.level)} dB`}`)).join(", ");
   const moved = rounds.length > 1 ? moves(rounds, speakers.findIndex(x => x.id == reference)) : [];
-  return [...rounds.map(of), ...moved.length ? ["moves " + speakers.map((s, k) => `${s.name}: ${moved.map((m, n) => `${PHASES[n][0]}${m[k] === null ? "?" : number(m[k])}`).join(" ")}`).join(", ")] : []].join(" | ");
+  const lines = moved.length ? ["moves " + speakers.map((s, k) => `${s.name}: ${moved.map((m, n) => `${PHASES[n][0]}${m[k] === null ? "?" : number(m[k])}`).join(" ")}`).join(", ")] : [];
+  return [...lines, ...rounds.map(of)].join(" | ");
 }
 
 // The microphone as it is: what a browser does for calls would spoil the measure
