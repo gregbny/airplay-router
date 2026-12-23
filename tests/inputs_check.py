@@ -172,14 +172,26 @@ ask(PROBE + "/api/control", {"action": "pause"})
 found = listening.heard()
 assert not found["room"]["last"] or found["room"]["last"] - paused < 1500, "the pause is late"
 assert ask(PROBE + "/api/now")["state"] == "paused"
+
+
+def resumed(one):
+    """The pause may have cut a burst in two: the first interval can be that much shorter, never longer."""
+    first = one["onsets"][1] - one["onsets"][0]
+    assert 2798 < first < 3001, f"a hole after the pause: {first}"
+    return {**one, "onsets": one["onsets"][1:]}
+
+
 listening = Listening(14)
 ask(PROBE + "/api/control", {"action": "play"})
-found = listening.heard()
-# the silence of the pause is taken out, and here some of the music's with it: only the first interval is shorter
-assert all(one["onsets"][1] - one["onsets"][0] < 3001 for one in found.values()), "a hole after the pause"
-for one in found.values():
-    one["onsets"] = one["onsets"][1:]
-steady(found)
+steady({name: resumed(one) for name, one in listening.heard().items()})
+
+print("A pause from the phone, known later", flush=True)
+player("playback/pause")
+wait("the pause is known", lambda: ask(PROBE + "/api/now")["state"] == "paused")
+time.sleep(3)
+listening = Listening(14)
+player("playback/play")
+steady({name: resumed(one) for name, one in listening.heard().items()})
 
 print("The next track, at another rate", flush=True)
 ask(PROBE + "/api/control", {"action": "next"})
