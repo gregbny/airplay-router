@@ -176,9 +176,10 @@ assert ask(PROBE + "/api/now")["state"] == "paused"
 
 def resumed(one):
     """The pause may have cut a burst in two, and Caldera forgets the 250 ms it had ready: the first interval can be
-    that much shorter, never longer."""
+    that much shorter. Never longer, but for the 12.5 ms of silence that Caldera itself adds when a pause finds its
+    own reserve not quite full ("Jitter buffer primed: fill=95%")."""
     first = one["onsets"][1] - one["onsets"][0]
-    assert 2540 < first < 3001, f"a hole after the pause: {first}"
+    assert 2540 < first < 3015, f"a hole after the pause: {first}"
     return {**one, "onsets": one["onsets"][1:]}
 
 
