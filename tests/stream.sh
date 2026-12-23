@@ -194,7 +194,7 @@ assert compare("start", 14) == [[2, 1]] * 3, "the channels are mixed up"
 now = ask(PROBE + "/api/now")
 print(now, flush=True)
 assert now["source"] == "airplay" and "bursts" in now["title"] and now["state"] in ("playing", "paused"), "the title is lost"
-ask(PROBE + "/api/control", {"action": "next"})
+ask(PROBE + "/api/control", "POST", {"action": "next"})
 wait("the source gets the button", lambda: "a speaker asks: next" in subprocess.run(["docker", "logs", "owntone"], stdout=subprocess.PIPE, text=True).stdout, 5)
 REFUSED = "Response to FLUSH from 'Refusing' was negative"
 refused = sender_log().count(REFUSED)

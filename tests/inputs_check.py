@@ -158,6 +158,11 @@ wait("Spotify is heard", lambda: ask(PROBE + "/api/now")["source"] == "spotify")
 wait("Plexamp is paused", lambda: "pause" in player("/test/orders"))
 
 print("The real Plexamp", flush=True)
-wait("Plexamp is installed", lambda: "downloading" in logs("real") and "stopped" in logs("real") or "claim" in logs("real").lower(), 60)
+wait("Plexamp starts", lambda: "Starting Plexamp" in logs("real"), 60)
 print("\n".join(logs("real").splitlines()[:25]))
-print(docker("real", "sh", "-c", "ls -a /data /data/app-*/plexamp | head -40; ls -a /data/.local/share/* 2>/dev/null"))
+libraries = docker("real", "sh", "-c", "cd /data/app-*/plexamp && find . -name '*.node' -o -name '*.so*' | while read f; do echo \"$f\"; ldd \"$f\"; done")
+print(libraries, flush=True)
+assert "not found" not in libraries, "Plexamp misses a library"
+print(docker("real", "sh", "-c", """cd /data/app-*/plexamp; ls -a . js; cat package.json | head -30
+  grep -oE 'PLEXAMP_[A-Z_]+' -rh js | sort | uniq -c; grep -oE '.{80}(audioDevice|outputDevice).{80}' js/index.js | head -12
+  cat /proc/net/tcp /proc/net/tcp6 | awk '$4 == "0A" {print $2}'; ls -aR /data/.local /data/.config 2>/dev/null | head -40"""))

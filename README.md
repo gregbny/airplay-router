@@ -9,6 +9,8 @@ It is made of two containers from the same image, on the same server, each with 
   play time the audio arrives. Without a sender it plays nothing and only measures.
 - **airplay-router-sender**: plays that audio on the real speakers chosen on its page.
 
+Spotify Connect and Plexamp can play through it too, see [Other sources](#other-sources-spotify-and-plexamp).
+
 The relay is a first version. It works on any stream whose audio arrives more than 1.3 s before its
 play time, which was the case of the iPhone and Mac streams measured so far. Known limits:
 
@@ -18,7 +20,8 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
   playback state. "Instant pause" on the sender's page makes it immediate, see below;
 - a pause keeps the speakers in use for up to 10 minutes: they get silence. After the end of a stream
   they are free about 20 seconds later;
-- titles, artwork and the speakers' own play/pause buttons are not relayed;
+- titles, artwork and the speakers' own play/pause/next buttons are relayed, but not yet tested with a
+  real phone or speaker;
 - stereo, 44.1 kHz, 16 bits.
 
 ## Install on Unraid
@@ -66,6 +69,39 @@ AirPlay's buffered audio instead of the realtime kind, and can be told to drop w
 If it refuses, the sender goes back to realtime by itself after about 10 seconds and its page says so.
 Tested with Shairport Sync only so far.
 
+### Levels, channels, equalizer and profiles
+
+Each speaker's channel can also be swapped (left and right), mono, or "ambience": the difference between
+left and right, so without what is in the middle, usually the voices. A speaker in front in mono and others
+in ambience give a simple surround.
+
+**Levels and equalizer** is off by default, and the sound then goes through untouched. Once on, each speaker
+has a level (0 dB and below) and five bands, and five more bands apply to all. The changes are heard at once.
+They add no delay. Boosted bands lower the whole sound by as much, on every speaker, so that it never clips
+and the balance stays.
+
+A **profile** keeps the chosen speakers with all their settings, delays included.
+
+## Other sources: Spotify and Plexamp
+
+For music only: these streams are not in sync with a picture. The last source that starts is heard, and the
+others are asked to pause. Volume, pause, titles and buttons go through the same way as AirPlay's.
+
+**Spotify** (Premium): tick **Spotify Connect** on the receiver's page, then choose the speaker in the Spotify
+app on the same network. It is [go-librespot](https://github.com/devgianlu/go-librespot), an unofficial
+client. `SPOTIFY_NAME` changes its name, which is the speaker's by default.
+
+**Plexamp**: a third container, optional, with its own IP address (template `airplay-router-plexamp`). It
+downloads Plexamp from Plex at its first start, it is not in the image. In **Router address**, put the
+IP address of airplay-router. In **Claim token**, put a token from <https://www.plex.tv/claim> just before the
+first start: it is valid for 4 minutes. Not tested yet with a real account.
+
+## Titles for other apps
+
+The receiver gives what plays, for [wiim-volsync](https://github.com/gregbny/wiim-volsync) for example:
+`GET /api/now` (source, state, title, artist, album, position, artwork) and `POST /api/control`
+with `{"action": "play"}`, `pause`, `play_pause`, `next` or `previous`.
+
 ## Calibrate the delays with a microphone
 
 A computer's microphone can tell how late each speaker is on the others, and which one is louder. This is
@@ -83,6 +119,9 @@ new: tested with simulated speakers and rooms, not yet with real ones.
 3. Choose the speaker that the others must follow, then **Play the test sounds and listen**. The speakers
    connect, then play five short sweeps each, in turn, for 8 seconds (15 for four speakers).
 4. The page shows the delays and proposes the settings. Nothing changes until you accept.
+5. **Set these levels** brings the louder speakers down to the quietest one, in the sound itself (it turns on
+   Levels and equalizer). The speakers' volumes stay as they are: what drives them, such as wiim-volsync,
+   works on top of this balance.
 
 Each connection may settle a little differently: measure two or three times before trusting a millisecond.
 The page says so when it can't hear a speaker, or when echoes make the result unsure, but a reflection much
@@ -128,7 +167,12 @@ For the calibration, the patch replaces the silence sent to each speaker with th
 (`probe/calibration.py`), at the same times and on the same connection: nothing reconnects in between.
 `probe/calibration.mjs` finds them in the microphone's sound with a matched filter.
 
-Tests: `python3 tests/test_probe.py`, `python3 tests/test_relay.py` and `node tests/test_calibration.mjs` (no network). `tests/stream.sh`
+For the other sources, `probe/inputs.py` reads their audio at the pace of the music, gives it play times, and
+chooses which source is relayed. go-librespot writes to a pipe. Plexamp plays on an ALSA device that is a
+pipe too (`plexamp/asound.conf`), and `plexamp/run.py` sends it to the receiver's port 8093.
+
+Tests: `test_probe.py`, `test_relay.py` and `test_inputs.py` with Python, `test_calibration.mjs` with node, all in `tests/` (no network).
+`tests/inputs.sh` plays the other sources, with stand-ins for Spotify and Plexamp. `tests/stream.sh`
 streams from OwnTone to the image on a private Docker network, and compares the play times of a
 speaker behind the relay with those of a speaker that gets the same stream directly: the CI refuses
 to publish the image if they differ by 5 ms or more.
@@ -136,3 +180,4 @@ to publish the image if they differ by 5 ms or more.
 ## License
 
 [MIT](LICENSE). The patches apply to Shairport Sync and OwnTone, under their own licenses (OwnTone: GPL 2 or later).
+The image also contains go-librespot (GPL 3), built from its unmodified source at the commit in the Dockerfile.
