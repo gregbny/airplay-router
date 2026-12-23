@@ -191,14 +191,20 @@ class ProbeTest(unittest.TestCase):
         for state in (1, 2):
             self.probe.event({"ev": "mrp", "conn": 1, "type": 4, "state": state, "player": 7})
         self.assertEqual(calls, [True, False])
+        self.probe.event({"ev": "end", "conn": 2})  # another one
+        orders = []
+        self.probe.router.airplay = lambda *order: orders.append(order)
+        self.probe.event({"ev": "end", "conn": 1})
+        self.assertEqual(orders, [("stop",)])
 
     def test_the_pause_heard_as_a_silence(self):
         def sound(*peaks):
             for peak, packets in peaks:
                 for _ in range(packets):
                     self.probe.event({"ev": "packet", "conn": 1, "type": 96, "lead": 2000.0, "peak": peak})
-        stop, fade = ((9000, 60), (0, 100)), ((9000, 60), (900, 6), (50, 7), (0, 100))
-        for on, ends_soon, peaks, expected in ((False, False, stop, []), (True, False, stop, [True]), (True, False, fade, []),
+        stop, fade = ((9000, 60), (0, 100)), ((9000, 60), (500, 40), (50, 7), (0, 100))
+        iphone = ((9000, 60), *((peak, 7) for peak in (1741, 498, 271, 216, 42, 18)), (0, 100))  # as measured
+        for on, ends_soon, peaks, expected in ((False, False, stop, []), (True, False, stop, [True]), (True, False, fade, []), (True, False, iphone, [True]),
                                                (True, True, stop, []), (True, False, ((9000, 60), (0, 20), (9000, 60)), []),
                                                (True, False, stop + stop, [True, True])):
             calls = self.router(ends_soon)

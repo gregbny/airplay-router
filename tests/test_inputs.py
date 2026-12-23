@@ -72,6 +72,7 @@ class InputsTest(unittest.TestCase):
         self.router.airplay("session")
         loud = b"\1" * relay.FRAME
         self.assertTrue(self.router.offer("airplay", loud))
+        self.forwarder.sound_until = time.monotonic_ns() + 10 ** 9
         self.router.control("play_pause")
         self.assertEqual(self.forwarder.controls()[-1], {"cut": True})
         self.assertGreater(self.forwarder.quiet_until, time.monotonic_ns())

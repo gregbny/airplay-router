@@ -47,7 +47,7 @@ EARLY_MS = 7000  # after a pause, a lead of just under 6 seconds is normal
 # A pause as heard in a realtime stream: this long without any sound, right after a loud one. A song
 # that ends fades first, and its end is known.
 SILENCE_SECONDS = 0.2
-SILENCE_AFTER = 600  # peak, of 32767, in the 50 ms before
+SILENCE_AFTER = 600  # peak, of 32767, in the 0.3 s before: an iPhone fades out in that time
 TRACK_END_SECONDS = 6
 JUMP_MS = 500  # a lead that changes by more than this from one packet to the next is odd
 
@@ -409,6 +409,8 @@ class Probe:
                 self.router.airplay("paused", kind == "pause")
             elif kind == "teardown" or kind == "flush" and event["now"]:
                 self.router.airplay("cut")
+            elif kind == "end":
+                self.router.airplay("stop")
         with self.lock:
             if kind == "command" and event["state"] in (1, 2, 3):
                 self.playback_state(connection, event["state"])
@@ -484,8 +486,8 @@ class Probe:
         before = c.silence.packet(peak, now)
         if not before or c.paused:
             return
-        # Not when the messages work: they are sure
-        pause = (self.silence and self.router and before[-1] >= SILENCE_AFTER and 2 not in c.players.values()
+        # The source's own message comes later, when the pause is heard: see Forwarder.paused()
+        pause = (self.silence and self.router and max(before) >= SILENCE_AFTER
                  and not self.router.airplay_source.ends_soon(TRACK_END_SECONDS))
         self.add_log("probe", f"#{c.number}: silence after {before}{', taken for a pause' if pause else ''}")
         if pause:

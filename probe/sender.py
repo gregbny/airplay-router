@@ -30,7 +30,9 @@ SOUND_DIR = Path("/run/sound")
 COMMANDS = "/run/relay-commands.sock"
 # What each speaker plays instead of the relay's silence, see patches/ and calibration.py
 CALIBRATION_DIR = Path("/run/calibration")
-CALIBRATION_LEAD = 8  # seconds: the speakers connect and measure our clock
+CALIBRATION_LEAD = 10  # seconds: the speakers connect and measure our clock
+SHORT_LEAD = 4  # when they are already connected
+MORE_SECONDS = 25  # the page may be closed in the middle of several measures
 # A speaker with its own stream follows a new delay while it plays, up to this far from the delay it
 # connected with: half of what sound_tap() in patches/ can do, as it may have connected again since.
 LIVE_MS = 25
@@ -171,12 +173,13 @@ class Sender:
                 temporary.replace(path)
             return new
 
-    def reconnect(self, speakers):
+    def reconnect(self, speakers, volume=None):
+        volume = self.volume if volume is None else volume
         for speaker in self.speakers() or []:
             if speaker["id"] in speakers and speaker["selected"]:
                 self.put(speaker["id"], {"selected": False})
-                if self.volume is not None:
-                    self.put(speaker["id"], {"volume": self.volume})
+                if volume is not None:
+                    self.put(speaker["id"], {"volume": volume})
                 self.put(speaker["id"], {"selected": True})
 
     def change_sound(self, values):
@@ -216,16 +219,17 @@ class Sender:
             raise ValueError("profile")
         self.save()
 
-    def calibrate(self, volume, reconnect=False):
+    def calibrate(self, volume, before=None, more=False):
         """Each chosen speaker plays its own sweeps, once: something else listens, see calibration.html.
-        `reconnect`: first, to see whether they then start at the same time as before."""
+        `before`: "pause" or "reconnect" first, to see whether they then start at the same time as before,
+        or "nothing". `more`: another one follows, the volume stays."""
         with self.lock:
             chosen = [s for s in self.speakers() or [] if s["selected"]]
             if not 2 <= len(chosen) <= len(calibration.LEGS):
                 raise ValueError(f"choose 2 to {len(calibration.LEGS)} speakers")
             if self.receiver.sound_until > time.monotonic_ns():
                 raise ValueError("stop the music first")
-            self.end_calibration()
+            self.end_calibration(restore=False)
             self.no_stream = self.no_stream or not self.receiver.head
             for speaker in chosen:  # connecting sends the volume, the last one may be old and loud
                 if speaker["follow"] or self.no_stream:
@@ -233,27 +237,30 @@ class Sender:
             self.receiver.begin()
             if not self.receiver.head:
                 raise ValueError("OwnTone isn't ready")
-            if reconnect:
-                self.reconnect({s["id"] for s in chosen})
+            if before == "reconnect":
+                self.reconnect({s["id"] for s in chosen}, volume)
+            elif before == "pause":  # they stop, then start again for the test sounds
+                self.ask(f"/api/player/cut?until_ns={time.monotonic_ns()}", "PUT")
             seconds = calibration.seconds(len(chosen))
-            at = time.monotonic_ns() + CALIBRATION_LEAD * 1_000_000_000
+            lead = SHORT_LEAD if before in ("pause", "nothing") else CALIBRATION_LEAD
+            at = time.monotonic_ns() + lead * 1_000_000_000
             self.calibration = {"at_ns": at, "seconds": seconds, "speakers": [s["id"] for s in chosen],
                                 "plan": calibration.plan(len(chosen))}
             for k, speaker in enumerate(chosen):
                 (CALIBRATION_DIR / speaker["id"]).write_bytes(struct.pack("=q", at) + calibration.track(k, len(chosen)))
-            end = threading.Timer(CALIBRATION_LEAD + seconds, self.end_calibration, [at])
+            end = threading.Timer(lead + seconds + (MORE_SECONDS if more else 0), self.end_calibration, [at])
             end.daemon = True
             end.start()
             self.add_log("sender", f"calibration of {', '.join(s['name'] for s in chosen)}, volume {volume}")
 
-    def end_calibration(self, at=None):
+    def end_calibration(self, at=None, restore=True):
         """`at`: only the one that began then."""
         with self.lock:
             if at and (not self.calibration or self.calibration["at_ns"] != at):
                 return
             for path in CALIBRATION_DIR.iterdir():
                 path.unlink()
-            if self.calibration and self.volume is not None:
+            if restore and self.calibration and self.volume is not None:
                 self.apply_volume()
             self.calibration = None
 
@@ -410,9 +417,9 @@ class Sender:
         elif path == "/api/calibration" and values.get("stop"):
             self.end_calibration()
         elif path == "/api/calibration" and type(values.get("measured")) is str:  # for the report
-            self.add_log("sender", "calibration: " + " ".join(values["measured"].split())[:600])
+            self.add_log("sender", "calibration: " + " ".join(values["measured"].split())[:1500])
         elif path == "/api/calibration" and type(values.get("volume")) is int and 0 < values["volume"] <= 60:
-            self.calibrate(values["volume"], values.get("reconnect") is True)
+            self.calibrate(values["volume"], values.get("before"), values.get("more") is True)
         else:
             return False
         return True

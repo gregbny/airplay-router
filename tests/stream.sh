@@ -165,6 +165,15 @@ print("\n".join(l for l in subprocess.run("docker logs -t probe 2>&1; docker log
 assert -500 < after["room"] < 200 and after["refusing"] < 1300, "the pause is late"
 reserve = int(sender_log().split("'Room' plays buffered audio, reserve ")[-1].split()[0])
 assert reserve > 750, f"only {reserve} ms in advance after the pause"
+def starts():
+    return [l for l in sender_log().splitlines() if "'Room' plays buffered audio" in l]
+count = len(starts())
+assert "clock measured" in starts()[-1] and count == 1, starts()  # a paused speaker is left alone until there is sound
+ask(OWNTONE + "/api/player/play", "PUT")
+wait("Room starts again with the sound", lambda: len(starts()) > count, 10)
+print("\n".join(starts()), flush=True)
+time.sleep(3)
+assert len(starts()) == count + 1, starts()
 ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 time.sleep(3)  # at the end of a stream OwnTone empties the speakers, then keeps them 10 s more

@@ -123,6 +123,8 @@ class RelayTest(unittest.TestCase):
         receiver.audio(due, FRAMES)
         self.assertEqual(receiver.cut(), due + 100_000_000 - 1_000_000_000)
         self.assertIsNone(receiver.cut())  # nothing more to silence
+        receiver.audio(due + 100_000_000, bytes(len(FRAMES)))
+        self.assertIsNone(receiver.cut())  # only silence: the source has paused by itself
 
     def test_a_stuck_player_is_restarted_without_queueing_audio(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -144,8 +146,9 @@ class RelayTest(unittest.TestCase):
     def test_a_pause_drops_what_was_sent_before_it(self):
         forwarder, sent = relay.Forwarder("nowhere", print), []
         forwarder.send = lambda record: sent.append(relay.RECORD.unpack(record[: relay.RECORD.size])[2])
-        forwarder.cut = lambda: None
-        chunk = bytes(relay.CHUNK_FRAMES * relay.FRAME)
+        cuts = []
+        forwarder.cut = lambda: cuts.append(1)
+        chunk = b"\1" * (relay.CHUNK_FRAMES * relay.FRAME)
         reader, writer = os.pipe()
         self.addCleanup(os.close, writer)
         threading.Thread(target=forwarder.loop, args=(reader,), daemon=True).start()
@@ -164,6 +167,16 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(play(2.2), 2)  # a wrong pause is short
         forwarder.paused(False)
         self.assertEqual(play(1.5), 3)
+        forwarder.sound_until = time.monotonic_ns() - 1  # an iPhone tells its pause when it is heard
+        forwarder.paused(True)
+        self.assertEqual((forwarder.quiet_until, len(cuts)), (0, 1))
+        forwarder.router = type("Router", (), {"offer": lambda *_: True})()
+        for router, expected in ((forwarder.router, 0), (None, 1)):  # with a router, only the end of the connection counts
+            stops, forwarder.router = [], router
+            forwarder.stop = lambda: stops.append(1)
+            os.write(writer, block(relay.STOP, 0, b""))
+            time.sleep(0.05)
+            self.assertEqual(len(stops), expected)
 
     def test_garbage_is_refused(self):
         receiver = relay.Receiver("/nowhere", 1000, print, print)
@@ -358,8 +371,15 @@ class SenderTest(unittest.TestCase):
         self.sender.calibrate(30)  # it is paused: the volume of the second one belongs to something else
         self.assertEqual(self.puts[1:], [("1", {"volume": 30})])
         self.puts.clear()
-        self.sender.post("/api/calibration", {"volume": 30, "reconnect": True})
+        self.sender.post("/api/calibration", {"volume": 30, "before": "reconnect"})
         self.assertEqual([p for p in self.puts if "selected" in p[1]], [(i, {"selected": on}) for i in "12" for on in (False, True)])
+        self.assertEqual([p for p in self.puts if "volume" in p[1]][-2:], [("1", {"volume": 30}), ("2", {"volume": 30})])
+        cuts = []
+        ask, self.sender.ask = self.sender.ask, lambda path, *rest: cuts.append(path) if "cut" in path else ask(path, *rest)
+        self.puts.clear()
+        self.sender.post("/api/calibration", {"volume": 30, "before": "pause", "more": True})
+        self.assertTrue(cuts[0].startswith("/api/player/cut?until_ns="))
+        self.assertFalse([p for p in self.puts if p[1] != {"volume": 30}])  # it stays between two measures
         self.assertTrue(self.sender.post("/api/calibration", {"measured": "Salon 3\n ms"}))
         self.assertIn("calibration: Salon 3 ms", self.sender.log[-1])
 

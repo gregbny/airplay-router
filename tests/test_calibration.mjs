@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { compare, correction, levels, listen, stability } from "../probe/calibration.mjs";
+import { compare, correction, levels, listen, moves, stability } from "../probe/calibration.mjs";
 
 const python = code => execFileSync("python3", ["-c", `import json, sys; sys.path.insert(0, sys.argv[1]); import calibration as c; ${code}`,
   fileURLToPath(new URL("../probe", import.meta.url))], { maxBuffer: 1 << 26 });
@@ -118,7 +118,21 @@ test("the levels", () => {
   assert.equal(levels([{ level: 14 }, { level: 2 }], [false, true]), null);
 });
 
-test("the stability", () => {
-  const measures = [8, -9, 9].map(delay => [{ delay: 0 }, { delay }, { error: "silent" }]);
-  assert.deepEqual(stability(measures), [{ delays: [0, 0, 0], middle: 0, spread: 0 }, { delays: [8, -9, 9], middle: 0, spread: 18 }, null]);
+test("how far the speakers move between recordings, even where an echo hides when they arrive", () => {
+  const echo = [[3, 0.9], [8, 1.8]], room = [[5, 0.7], [11, 0.5]], phases = ["nothing", "nothing", "pause", "pause"];
+  // the middle one is the microphone's: a recording doesn't begin at the same time as another
+  const recordings = [[0, 0], [0, 0], [6.2, -4], [-20, 9.5]].map(([wiim, other], n) => {
+    const { out, rate } = record([{ delay: wiim, echoes: room }, { delay: 12 + other, echoes: echo, db: n - 2 }, { delay: 30, db: -3 }], { noise: 0.004, began: 1.2 + n * 0.0137 });
+    return listen(out, rate, PLAN[3]);
+  });
+  [[0, 0, 0], [0, 0, 0], [0, -10.2, -6.2], [0, 29.5, 20]].forEach((expected, n) =>
+    expected.forEach((move, k) => near(moves(recordings, 0)[n][k], move, 0.15, `recording ${n}, speaker ${k}`)));
+  const [wiim, one, two] = stability(recordings, phases, 0);
+  assert.equal(one.delays, null);  // an echo louder than the direct sound: no delay to propose, but it moves
+  near(one.spreads.nothing, 0, 0.1, "still"); near(one.spreads.pause, 39.7, 0.2, "after a pause");
+  near(two.middle, (30 - 6.2 + 30 + 20) / 2, 0.2, "middle"); near(two.spreads.pause, 26.2, 0.2, "after a pause");
+  assert.equal(wiim.spreads.pause, 0);
+  const [, , later] = stability(recordings, ["reconnect", "later", "reconnect", "later"], 0);  // it moved alone from the 3rd to the 4th
+  near(later.spreads.later, 26.2, 0.2, "by itself"); near(later.spreads.reconnect, 6.2, 0.2, "after a connection");
+  assert.equal(stability(recordings.slice(0, 1), phases, 0)[1].spreads.nothing, null);
 });

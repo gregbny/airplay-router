@@ -6,6 +6,7 @@ const ROUNDS = 3;        // needed, that agree within AGREE seconds
 const AGREE = 0.0005;
 const DOUBT = 0.003;     // echoes that make the arrival less certain than this are a failure
 const ECHO = 0.015;      // how long before the loudest arrival the direct sound may be
+const AROUND = 0.08;     // what is kept around the arrival, to see how far it moves in another recording
 const ROOM = 0.05;       // the level counts the reflections that the ear adds to the direct sound
 
 const median = list => [...list].sort((a, b) => a - b)[list.length >> 1];
@@ -112,9 +113,12 @@ export function listen(recording, rate, plan) {
     });
 
     const good = rounds.filter(r => r);
+    // The room's answer: which reflection is the loudest may change, the whole hardly does
+    const from = Math.round((best + 0.5) * bin - AROUND * rate), answer = new Float64Array(Math.round(2 * AROUND * rate));
+    rounds.forEach((r, k) => { for (let i = 0, at = from + Math.round(times[k] * rate); r && i < answer.length; i++) answer[i] += Math.sqrt(Math.max(0, found[at + i] || 0)); });
     if (good.length < ROUNDS) return { heard: false, likeness: score / times.length };
     return {
-      heard: true, likeness: score / times.length, arrivals: rounds.map(r => r && r.at), doubt: median(good.map(r => r.doubt)),
+      answer, from, rate, heard: true, likeness: score / times.length, arrivals: rounds.map(r => r && r.at), doubt: median(good.map(r => r.doubt)),
       level: loudest < 0.99 ? 10 * Math.log10(Math.max(1e-12, median(good.map(r => r.energy)))) : null,
     };
   });
@@ -139,12 +143,45 @@ export function compare(speakers, reference) {
 // The delay setting that brings a speaker in time with the reference: positive is later
 export const correction = (offset, delay) => Math.round((offset - delay) * 10) / 10 + 0;
 
-// Several measures of the same speakers, connected again in between: the middle of each one's delays,
-// from which none is far, and how far apart its delays are. Null for one that wasn't measured at least twice.
-export function stability(measures) {
-  return measures[0].map((_, k) => {
-    const delays = measures.map(compared => compared[k]).filter(one => !one.error).map(one => one.delay);
-    return delays.length < 2 ? null : { delays, middle: (Math.max(...delays) + Math.min(...delays)) / 2, spread: Math.max(...delays) - Math.min(...delays) };
+// How much later (ms) a speaker is heard in another recording: where the room's two answers fit the best
+function shift(before, after) {
+  const { answer: a, rate } = before, b = after.answer, most = a.length / 2;
+  let best = 0, score = -1;
+  const fit = lag => {
+    let sum = 0;
+    for (let i = Math.max(0, -lag); i < Math.min(a.length, b.length - lag); i++) sum += a[i] * b[i + lag];
+    return sum;
+  };
+  const look = (from, to, step) => { for (let lag = from; lag <= to; lag += step) { const sum = fit(lag); if (sum > score) { score = sum; best = lag; } } };
+  look(-most, most, 4);
+  look(best - 4, best + 4, 1);
+  return (after.from - before.from + best) / rate * 1000;
+}
+
+// Several recordings of the same speakers, the microphone hasn't moved: how much later (ms) than in the
+// first one each speaker is, compared with the reference. Null where one of them wasn't heard.
+export function moves(recordings, reference) {
+  return recordings.map(speakers => speakers.map((one, k) => {
+    const pairs = [[recordings[0][k], one], [recordings[0][reference], speakers[reference]]];
+    return pairs.flat().every(s => s.heard) ? shift(...pairs[0]) - shift(...pairs[1]) : null;
+  }));
+}
+
+const spread = list => list.length < 2 ? null : Math.max(...list) - Math.min(...list);
+
+// For each speaker: by how much (ms) it moves between the recordings of each phase ("later": since the
+// recording just before, as nothing was touched in between: it then corrects itself), and the middle of all
+// its delays, from which none is far. `delays` is null if its delay isn't known in any recording: an echo
+// hides when it arrives, not whether it moves.
+export function stability(recordings, phases, reference) {
+  const compared = recordings.map(r => compare(r, reference)), moved = moves(recordings, reference);
+  return recordings[0].map((_, k) => {
+    const known = compared.findIndex((c, n) => !c[k].error && moved[n][k] !== null);
+    const all = moved.map(m => m[k]), delays = known < 0 ? null : all.filter(m => m !== null).map(m => compared[known][k].delay + m - all[known]);
+    return { delays, middle: delays && (Math.max(...delays) + Math.min(...delays)) / 2,
+      spreads: Object.fromEntries([...new Set(phases)].map(phase => [phase, phase == "later"
+        ? all.reduce((most, m, n) => phases[n] != phase || m === null || all[n - 1] === null ? most : Math.max(most ?? 0, Math.abs(m - all[n - 1])), null)
+        : spread(all.filter((m, n) => m !== null && phases[n] == phase))])) };
   });
 }
 

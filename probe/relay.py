@@ -168,6 +168,7 @@ class Forwarder:
         self.connections = 0
         self.chunks = 0
         self.quiet_until = 0  # play time: the audio due before it is dropped, the sender's container fills in
+        self.sound_until = 0  # play time of the last sound sent
         self.on_command = lambda command: None  # a button of a speaker
         self.ear = None  # also gets the audio, see ear.py
         self.router = None  # when there are other sources than AirPlay, see inputs.py
@@ -185,8 +186,8 @@ class Forwarder:
             for flags, play_time, audio in parser.feed(os.read(fd, 65536)):
                 if flags & (FLUSH | STOP):
                     chunker.take()
-                if flags & STOP and (not self.router or self.router.airplay_active()):
-                    self.send(control_record(stop=True))
+                if flags & STOP and not self.router:
+                    self.stop()  # else at the end of the connection: an iPhone closes its stream at each pause
                 if flags & TIMED and audio:
                     for start, chunk in chunker.add(play_time + raw_to_monotonic(), audio):
                         self.chunks += 1
@@ -194,15 +195,24 @@ class Forwarder:
                             continue
                         if start >= self.quiet_until:
                             self.send(audio_record(start, chunk))
+                            if chunk.strip(b"\0"):
+                                self.sound_until = start + len(chunk) // FRAME * 1_000_000_000 // RATE
                             if self.ear:
                                 self.ear.hear(start, chunk)
 
     def paused(self, paused):
         """A realtime stream goes on during a pause, with silence. What it sent before the
-        pause is up to 2 s ahead: drop it. Later audio plays, so a wrong pause is short."""
+        pause is up to 2 s ahead: drop it. Later audio plays, so a wrong pause is short.
+        An iPhone only tells its pause once it is heard: there is then nothing left to stop."""
+        if paused and self.sound_until < time.monotonic_ns():
+            return
         self.quiet_until = time.monotonic_ns() + self.REALTIME_LEAD_NS if paused else 0
         if paused:
             self.cut()
+
+    def stop(self):
+        """Nothing more to play: the speakers are released."""
+        self.send(control_record(stop=True))
 
     def cut(self):
         """The sound stops now, or jumps: what the speakers have in advance must not be heard."""
@@ -389,7 +399,9 @@ class Receiver:
                 play_time = self.head or play_time
             if body:
                 self.write(play_time, body)
-                self.silent, self.sound_until = False, self.head or 0
+                self.silent = False
+                if body.strip(b"\0"):  # a source that pauses may go on with silence: nothing to cut
+                    self.sound_until = self.head or 0
 
     def cut(self):
         """Until when what we wrote must not be heard, in OwnTone's time. None if it is silence."""

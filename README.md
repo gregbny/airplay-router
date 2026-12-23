@@ -14,14 +14,13 @@ Spotify Connect and Caldera (for Plex) can play through it too, see [Other sourc
 The relay is a first version. It works on any stream whose audio arrives more than 1.3 s before its
 play time, which was the case of the iPhone and Mac streams measured so far. Known limits:
 
-- a start loses the first 2 to 4 seconds of the audio, while the speakers connect and measure the
+- a start loses the first 2 to 6 seconds of the audio (a speaker that isn't a HomePod starts last), while the speakers connect and measure the
   sender's clock: a WiiM that starts sooner may be late until the end, which is heard as an echo;
-- a pause is heard about 1.2 s late, 2 s for a realtime stream whose sender doesn't tell its
-  playback state (it is asked in two ways: the stream's own commands, and a MediaRemote session as an
-  AirPort Express opens). "Guess the pause from the silence", on the receiver's page and off by default, is for
-  such a sender. "Instant pause" on the sender's page makes it immediate, see below;
-- a pause keeps the speakers in use for up to 10 minutes: they get silence. After the end of a stream
-  they are free about 20 seconds later;
+- a pause is heard about 1.2 s late, 2 s for a realtime stream (music on an iPhone): it tells its pause only
+  once it is heard, on a real AirPlay speaker too. "Guess the pause from the silence", on the receiver's page and
+  off by default, hears the iPhone's short fade-out as it arrives instead. "Instant pause" on the sender's page makes it immediate, see below;
+- a pause keeps the speakers in use for up to 10 minutes: they get silence, or stay stopped with "Instant pause". They are
+  free about 20 seconds after the source has disconnected;
 - titles, artwork and the speakers' own play/pause/next buttons are relayed, but not yet tested with a
   real phone or speaker;
 - stereo, 44.1 kHz, 16 bits.
@@ -141,8 +140,8 @@ A computer's microphone can tell how late each speaker is on the others, and whi
    Levels and equalizer). The speakers' volumes stay as they are: what drives them, such as wiim-volsync,
    works on top of this balance. A speaker that doesn't follow our volume is left out.
 
-Each connection may settle a little differently: **Measure 4 times, with a new connection each time** shows by
-how much, and proposes the middle delay. The results also go to the sender's report.
+A speaker may settle a little differently each time: **Find out what makes the delay move** measures 12 times,
+without touching anything, after a pause, after a new connection and a little later. It proposes the middle delay. The results also go to the sender's report.
 The page says so when it can't hear a speaker, or when echoes make the result unsure, but a reflection much
 louder than the direct sound can still mislead it: check with the microphone in another place.
 The level is only a comparison between speakers at the volume of the test, from 500 Hz to 6 kHz: the room, the
