@@ -9,7 +9,7 @@ It is made of two containers from the same image, on the same server, each with 
   play time the audio arrives. Without a sender it plays nothing and only measures.
 - **airplay-router-sender**: plays that audio on the real speakers chosen on its page.
 
-Spotify Connect and Plexamp can play through it too, see [Other sources](#other-sources-spotify-and-plexamp).
+Spotify Connect and Caldera (for Plex) can play through it too, see [Other sources](#other-sources-spotify-and-caldera).
 
 The relay is a first version. It works on any stream whose audio arrives more than 1.3 s before its
 play time, which was the case of the iPhone and Mac streams measured so far. Known limits:
@@ -82,7 +82,7 @@ and the balance stays.
 
 A **profile** keeps the chosen speakers with all their settings, delays included.
 
-## Other sources: Spotify and Plexamp
+## Other sources: Spotify and Caldera
 
 For music only: these streams are not in sync with a picture. The last source that starts is heard, and the
 others are asked to pause. Volume, pause, titles and buttons go through the same way as AirPlay's.
@@ -91,10 +91,11 @@ others are asked to pause. Volume, pause, titles and buttons go through the same
 app on the same network. It is [go-librespot](https://github.com/devgianlu/go-librespot), an unofficial
 client. `SPOTIFY_NAME` changes its name, which is the speaker's by default.
 
-**Plexamp**: a third container, optional, with its own IP address (template `airplay-router-plexamp`). It
-downloads Plexamp from Plex at its first start, it is not in the image. In **Router address**, put the
-IP address of airplay-router. In **Claim token**, put a token from <https://www.plex.tv/claim> just before the
-first start: it is valid for 4 minutes. Not tested yet with a real account.
+**[Caldera Music](https://caldera.homes)**, a player for the music of a Plex server: a third container, optional,
+with its own IP address (template `airplay-router-caldera`). It downloads Caldera from its author at its first
+start, it is not in the image. In **Router address**, put the IP address of airplay-router. Then open the
+container's log: scan the QR code, or type the code on <https://plex.tv/link>. The player appears in the Plex
+apps that can choose one, such as Plexamp or Caldera on a phone. Not tested yet with a real account.
 
 ## Films in 5.1: a trial, listening only
 
@@ -183,11 +184,11 @@ For the calibration, the patch replaces the silence sent to each speaker with th
 `probe/calibration.mjs` finds them in the microphone's sound with a matched filter.
 
 For the other sources, `probe/inputs.py` reads their audio at the pace of the music, gives it play times, and
-chooses which source is relayed. go-librespot writes to a pipe. Plexamp plays on an ALSA device that is a
-pipe too (`plexamp/asound.conf`), and `plexamp/run.py` sends it to the receiver's port 8093.
+chooses which source is relayed. go-librespot writes to a pipe. Caldera plays on an ALSA device that is a
+pipe too (`caldera/asound.conf`), and `caldera/run.py` sends it to the receiver's port 8093.
 
 Tests: `test_probe.py`, `test_relay.py` and `test_inputs.py` with Python, `test_calibration.mjs` with node, all in `tests/` (no network).
-`tests/inputs.sh` plays the other sources, with stand-ins for Spotify and Plexamp. `tests/stream.sh`
+`tests/inputs.sh` plays the other sources, with stand-ins for Spotify, and for the Plex server of a real Caldera. `tests/stream.sh`
 streams from OwnTone to the image on a private Docker network, and compares the play times of a
 speaker behind the relay with those of a speaker that gets the same stream directly: the CI refuses
 to publish the image if they differ by 5 ms or more.

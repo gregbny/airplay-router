@@ -485,7 +485,7 @@ class Probe:
                 "relay": bool(self.router),
                 "sender": SENDER,
                 "spotify": self.spotify,
-                "plexamp": bool(self.router and "plexamp" in self.router.sources and self.router.sources["plexamp"].address),
+                "caldera": bool(self.router and "caldera" in self.router.sources and self.router.sources["caldera"].address),
                 "films": self.ear.state(),
                 "playing": self.now(),
                 "now": time.time(),
@@ -694,7 +694,7 @@ def main():
         (DATA_DIR / "spotify").mkdir(exist_ok=True)
         (DATA_DIR / "spotify" / "config.yml").write_text(spotify.config(SPOTIFY_NAME))
         spotify.start()
-        inputs.Plexamp(probe.router).start()
+        inputs.Caldera(probe.router).start()
         probe.forwarder.on_command = probe.router.control
         threading.Thread(target=probe.router.announce, daemon=True).start()
     listen(probe, RUN_DIR)

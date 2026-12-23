@@ -1,4 +1,4 @@
-"""Other ways in than AirPlay, for music: Spotify Connect and Plexamp.
+"""Other ways in than AirPlay, for music: Spotify Connect and Caldera, a player for Plex.
 
 `Router` lets one source at a time reach the sender's container: the last one that started. While only
 AirPlay is used, everything goes through as if it wasn't there.
@@ -30,7 +30,7 @@ LEAD_NS = 1_300_000_000  # as app.RELAY_LEAD
 START_LEAD_NS = 2_500_000_000  # speakers that were released need this to connect: nobody waits for lips here
 NS = 1_000_000_000
 MAX_PICTURE = 600_000  # bytes, in one record of the relay once in base64
-PLEXAMP_PORT = 8093  # where the plexamp container sends its audio
+CALDERA_PORT = 8093  # where the caldera container sends its audio
 CONTROLS = ("play", "pause", "play_pause", "next", "previous")
 
 
@@ -585,14 +585,15 @@ class Spotify(Music):
             pass  # not started
 
 
-class Plexamp(Music):
-    """Plexamp, in its own container (see plexamp/): it sends its audio, and is asked what it plays."""
+class Caldera(Music):
+    """Caldera Music, in its own container (see caldera/): it sends its audio, and is asked what it plays."""
 
-    name = "plexamp"
+    name = "caldera"
     PLAYER_PORT = 32500
+    ARTWORK_PORT = 32501  # of run.py, in that container
     HEADERS = {"X-Plex-Client-Identifier": "airplay-router", "X-Plex-Device-Name": "airplay-router"}
 
-    def __init__(self, router, port=PLEXAMP_PORT):
+    def __init__(self, router, port=CALDERA_PORT):
         super().__init__(router)
         self.port = port
         self.address = None
@@ -611,19 +612,19 @@ class Plexamp(Music):
     def accept(self, server):
         while True:
             connection, (address, _) = server.accept()
-            self.router.log("plexamp", f"connected from {address}")
+            self.router.log("caldera", f"connected from {address}")
             self.address = address
             try:
                 with connection:
                     connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
                     self.read(connection.fileno())
             except OSError as error:
-                self.router.log("plexamp", f"connection lost: {error}")
+                self.router.log("caldera", f"connection lost: {error}")
             self.address = None
             self.go()
             self.end()
             self.track = {}
-            self.router.log("plexamp", "disconnected")
+            self.router.log("caldera", "disconnected")
 
     def player(self, path, **values):
         self.command += 1
@@ -641,7 +642,7 @@ class Plexamp(Music):
                 failed = False
             except (OSError, ValueError, ElementTree.ParseError) as error:
                 if not failed:
-                    self.router.log("plexamp", f"what it plays is unknown: {error!r}")
+                    self.router.log("caldera", f"what it plays is unknown: {error!r}")
                 failed = True
                 self.go()  # never stay silent for want of an answer
                 time.sleep(3)
@@ -656,7 +657,7 @@ class Plexamp(Music):
             self.set_track({"key": track.get("ratingKey") or track.get("key"), "title": track.get("title"),
                             "artist": track.get("originalTitle") or track.get("grandparentTitle"),
                             "album": track.get("parentTitle"), "duration_ms": int(track.get("duration") or 0),
-                            "artwork": self.artwork(line, track)}, 0)
+                            "artwork": self.artwork(track)}, 0)
         self.set_playing(state in ("playing", "buffering"))
         if line.get("time"):
             self.set_position(int(line.get("time")))
@@ -669,14 +670,9 @@ class Plexamp(Music):
             self.end()
             self.track = {}
 
-    @staticmethod
-    def artwork(line, track):
+    def artwork(self, track):
         thumb = track.get("thumb") or track.get("parentThumb") or track.get("grandparentThumb")
-        if not thumb or not line.get("address"):
-            return None
-        token = line.get("token")
-        return (f"{line.get('protocol') or 'http'}://{line.get('address')}:{line.get('port') or 32400}{thumb}"
-                + (f"?{urllib.parse.urlencode({'X-Plex-Token': token})}" if token else ""))
+        return f"http://{self.address}:{self.ARTWORK_PORT}{thumb}" if thumb else None
 
     def now(self):
         now = super().now()
@@ -690,4 +686,4 @@ class Plexamp(Music):
             if self.address:
                 self.player("playback/" + path)
         except OSError as error:
-            self.router.log("plexamp", f"{action} refused: {error}")
+            self.router.log("caldera", f"{action} refused: {error}")

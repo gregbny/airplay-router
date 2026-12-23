@@ -214,19 +214,20 @@ class InputsTest(unittest.TestCase):
         until(lambda: got)
         self.assertEqual((got[0][:2], got[0][6] ^ got[0][2]), (b"\x8a\x81", ord("p")))
 
-    def test_plexamp_timeline(self):
-        plexamp = inputs.Plexamp(self.router, 0)
+    def test_caldera_timeline(self):
+        caldera = inputs.Caldera(self.router, 0)
+        caldera.address = "10.0.0.3"
         line = ('<MediaContainer><Timeline type="video" state="stopped"/><Timeline type="music" state="%s" time="%d" address="10.0.0.2"'
-                ' port="32400" protocol="http" token="t"><Track ratingKey="7" title="A" grandparentTitle="B" parentTitle="C"'
-                ' thumb="/library/7" duration="9000"/></Timeline></MediaContainer>')
-        plexamp.timeline(line % ("playing", 4000))
-        now = plexamp.now()
+                ' port="32400" protocol="http"><Track ratingKey="7" title="A" grandparentTitle="B" parentTitle="C"'
+                ' thumb="/library/metadata/7/thumb/1" duration="9000"/></Timeline></MediaContainer>')
+        caldera.timeline(line % ("playing", 4000))
+        now = caldera.now()
         self.assertEqual((now["title"], now["artist"], now["state"], now["position_ms"] // 100), ("A", "B", "playing", 40))
-        self.assertEqual(now["artwork"], "http://10.0.0.2:32400/library/7?X-Plex-Token=t")
-        plexamp.timeline(line % ("paused", 4500))
-        self.assertEqual((plexamp.paused, plexamp.now()["state"]), (True, "paused"))
-        plexamp.timeline(line % ("stopped", 0))
-        self.assertEqual((plexamp.paused, plexamp.now()), (False, None))
+        self.assertEqual(now["artwork"], "http://10.0.0.3:32501/library/metadata/7/thumb/1")
+        caldera.timeline(line % ("paused", 4500))
+        self.assertEqual((caldera.paused, caldera.now()["state"]), (True, "paused"))
+        caldera.timeline(line % ("stopped", 0))
+        self.assertEqual((caldera.paused, caldera.now()), (False, None))
 
     def test_airplay_titles_come_in_pieces(self):
         airplay, key = self.router.airplay_source, "kMRMediaRemoteNowPlayingInfo"

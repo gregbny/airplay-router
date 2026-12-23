@@ -2,8 +2,8 @@
 import json
 import subprocess
 import time
+import urllib.parse
 import urllib.request
-from pathlib import Path
 
 PROBE, SENDER = "http://localhost:8091", "http://localhost:8092"
 
@@ -139,32 +139,57 @@ assert logs("sender").count("Clock of") == connections, "a setting made a speake
 ask(SENDER + "/api/speaker", {"id": speakers()["Room"]["id"], "level": 0})
 ask(SENDER + "/api/sound", {"on": False, "eq": [0, 0, 0, 0, 0]})
 
-print("Plexamp takes over", flush=True)
-docker("plexamp", "python3", "/fake_plexamp.py", detach=True)
-wait("Plexamp connected", lambda: ask(PROBE + "/api/state")["plexamp"])
-player = lambda path: docker("plexamp", "python3", "-c", f"import urllib.request as u; print(u.urlopen('http://127.0.0.1:32500{path}').read().decode())")
-wait("player", lambda: "Timeline" in player("/"))
-player("/test/play")
-wait("Plexamp is heard", lambda: ask(PROBE + "/api/now").get("title") == "Plex song")
+print("Caldera takes over", flush=True)
+wait("Caldera is installed and signed in", lambda: "Waiting for Companion commands" in logs("caldera"), 60)
+print("\n".join(logs("caldera").splitlines()[:60]), flush=True)
+wait("Caldera connected", lambda: ask(PROBE + "/api/state")["caldera"])
+
+
+def player(path, **values):
+    """What the phone sends."""
+    query = urllib.parse.urlencode({"commandID": 1, "type": "music", **values})
+    return docker("caldera", "python3", "-c", "import urllib.request as u; print(u.urlopen(u.Request("
+                  f"'http://127.0.0.1:32500/player/{path}?{query}', headers={{'X-Plex-Client-Identifier': 'phone'}}), timeout=5).read().decode())")
+
+
+player("playback/playMedia", key="/library/metadata/1", containerKey="/playQueues/1?own=1", offset=0, token="not-a-token",
+       machineIdentifier="0123456789abcdef0123456789abcdef01234567", protocol="http", address="127.0.0.1", port=32400)
+now = wait("Caldera is heard", lambda: (n := ask(PROBE + "/api/now")).get("title") == "Song 1" and n)
+assert (now["source"], now["state"], now["artist"], now["album"]) == ("caldera", "playing", "Someone", "Album"), now
 wait("Spotify is paused", lambda: "pause" in json.loads(spotify("/test/orders"))[-2:])
+with urllib.request.urlopen(PROBE + now["artwork"], timeout=5) as response:
+    assert response.read(4) == b"\x89PNG"
 time.sleep(3)
 found = Listening(13).heard()
 steady(found)
-# up to 12% over: the resampler's filter rings on such a sharp start
-assert all(8700 < one["peaks"][0] < 10100 for one in found.values()), "not Plexamp's sound"
+assert found["room"]["peaks"][0] > 3000 and abs(found["room"]["peaks"][0] - found["other"]["peaks"][0]) < 10, "not Caldera's level"
+
+print("Its pause, longer than it keeps its output open", flush=True)
+listening = Listening(9)
+time.sleep(1)
+paused = time.monotonic() * 1000
+ask(PROBE + "/api/control", {"action": "pause"})
+found = listening.heard()
+assert not found["room"]["last"] or found["room"]["last"] - paused < 1500, "the pause is late"
+assert ask(PROBE + "/api/now")["state"] == "paused"
+listening = Listening(11)
+ask(PROBE + "/api/control", {"action": "play"})
+steady(listening.heard())
+
+print("The next track, at another rate", flush=True)
+ask(PROBE + "/api/control", {"action": "next"})
+wait("next track", lambda: ask(PROBE + "/api/now")["title"] == "Song 2")
+time.sleep(3)
+steady(Listening(12).heard())
+print(docker("caldera", "sh", "-c", "ps -eo rss,pcpu,args | grep '[a]pp-\\|[p]lex_music'"), flush=True)
 
 print("Spotify takes it back", flush=True)
-ask(PROBE + "/api/state")
 spotify("/player/resume", post=True)
 wait("Spotify is heard", lambda: ask(PROBE + "/api/now")["source"] == "spotify")
-wait("Plexamp is paused", lambda: "pause" in player("/test/orders"))
+wait("Caldera is paused", lambda: 'state="paused"' in player("timeline/poll", wait=0))
 
-print("The real Plexamp", flush=True)
-wait("Plexamp starts", lambda: "Starting Plexamp" in logs("real"), 60)
-print("\n".join(logs("real").splitlines()[:25]))
-libraries = docker("real", "sh", "-c", "ldd /data/app-*/plexamp/treble/linux-x64/*")
-assert "libbass" in libraries and "not found" not in libraries, libraries
-subprocess.run(["docker", "cp", str(Path(__file__).parent / "bass_check.py"), "real:/bass_check.py"], check=True)
-subprocess.run(["docker", "exec", "real", "python3", "/bass_check.py"], check=True)
-print("ok: Plexamp's audio engine plays through the pipe")
-print(docker("real", "sh", "-c", "awk '$4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6; ls -aR /data/.local /data/.config 2>/dev/null | head -30"))
+print("The account is refused: a new code", flush=True)
+docker("caldera", "sh", "-c", "touch /tmp/expired; pkill -f bin/caldera-music")
+wait("signed in again", lambda: logs("caldera").count("router: signed in") == 2, 50)
+wait("Caldera is back", lambda: "Timeline" in player("timeline/poll", wait=0))
+assert "not-a-token" not in logs("caldera"), "the token is in the log"

@@ -49,12 +49,12 @@ jobs:
           cache-from: type=gha
       - uses: docker/build-push-action@v6
         with:
-          context: plexamp
+          context: caldera
           load: true
-          tags: airplay-router:plexamp
-          cache-from: type=gha,scope=plexamp
-          cache-to: type=gha,mode=max,scope=plexamp
-      - run: tests/inputs.sh airplay-router:test airplay-router:plexamp
+          tags: airplay-router:caldera
+          cache-from: type=gha,scope=caldera
+          cache-to: type=gha,mode=max,scope=caldera
+      - run: tests/inputs.sh airplay-router:test airplay-router:caldera
         timeout-minutes: 12
 
   films:
@@ -80,7 +80,7 @@ jobs:
       - run: |
           echo "version=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           echo "tag=${{ github.ref == 'refs/heads/dev' && 'dev' || 'latest' }}" >> "$GITHUB_OUTPUT"
-          echo "plexamp=${{ github.ref == 'refs/heads/dev' && 'plexamp-dev' || 'plexamp' }}" >> "$GITHUB_OUTPUT"
+          echo "caldera=${{ github.ref == 'refs/heads/dev' && 'caldera-dev' || 'caldera' }}" >> "$GITHUB_OUTPUT"
         id: version
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -100,8 +100,8 @@ jobs:
           cache-from: type=gha
       - uses: docker/build-push-action@v6
         with:
-          context: plexamp
+          context: caldera
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ steps.version.outputs.plexamp }}
+          tags: ghcr.io/${{ github.repository }}:${{ steps.version.outputs.caldera }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          cache-from: type=gha,scope=plexamp
+          cache-from: type=gha,scope=caldera
