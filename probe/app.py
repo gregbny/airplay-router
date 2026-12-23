@@ -14,10 +14,12 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import inputs
 import relay
 
 VERSION = os.environ.get("VERSION", "dev")
@@ -27,6 +29,7 @@ NAME = os.environ.get("NAME") or "Maison (test)"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 RUN_DIR = Path(os.environ.get("RUN_DIR", "/run/probe"))
 HERE = Path(__file__).parent
+SPOTIFY_NAME = os.environ.get("SPOTIFY_NAME") or NAME
 SENDER = os.environ.get("SENDER", "").strip()  # address of the sender's container
 RELAY_LEAD = 1.3  # seconds: how long before its play time the audio goes to the sender
 
@@ -303,10 +306,18 @@ class Probe:
         self.log = deque(maxlen=1000)
         self.wire = Wire(AIRPLAY_PORT)
         self.forwarder = relay.Forwarder(SENDER, self.add_log) if SENDER else None
+        self.router = inputs.Router(self.forwarder, self.add_log, run_dir) if SENDER else None
+        self.inputs_file = data_dir / "inputs.json"
+        self.spotify = False  # Spotify Connect is on
+        self.services = None
         self.load()
         self.write_latency()
 
     def load(self):
+        try:
+            self.spotify = json.loads(self.inputs_file.read_text())["spotify"] is True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         try:
             saved = json.loads(self.file.read_text())
             self.announced = int(saved["announced"])
@@ -319,6 +330,7 @@ class Probe:
 
     def save(self):
         sessions = self.all_sessions()
+        self.inputs_file.write_text(json.dumps({"spotify": self.spotify}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
             json.dumps({"announced": self.announced, "label": self.label, "sessions": sessions})
@@ -340,18 +352,23 @@ class Probe:
         return (self.past + current)[-MAX_SESSIONS:]
 
     def event(self, event):
-        if self.forwarder and event["ev"] == "sender":
-            self.forwarder.connected()
-        elif self.forwarder and event["ev"] == "session":
-            self.forwarder.session()
-        elif self.forwarder and event["ev"] == "volume":
-            self.forwarder.set_volume(event["db"])
+        if self.router and event["ev"] == "sender":
+            self.router.airplay("connected")
+        elif self.router and event["ev"] == "session":
+            self.router.airplay("session")
+            self.router.airplay_source.event("session")
+        elif self.router and event["ev"] == "volume":
+            self.router.airplay("volume", event["db"])
+        elif event["ev"] in ("now", "artwork"):  # not in the log: it is nobody's business
+            if self.router:
+                self.router.airplay_source.event(event["ev"], event.get("values"))
+            return
         kind, connection = event["ev"], event["conn"]
-        if self.forwarder and self.current and self.current.connection == connection:
+        if self.router and self.current and self.current.connection == connection:
             if kind in ("pause", "play"):  # orders of a buffered stream
-                self.forwarder.paused(kind == "pause")
+                self.router.airplay("paused", kind == "pause")
             elif kind == "teardown" or kind == "flush" and event["now"]:
-                self.forwarder.cut()
+                self.router.airplay("cut")
         with self.lock:
             if kind == "command" and event["state"] in (1, 2, 3):
                 self.playback_state(connection, event["state"])
@@ -399,8 +416,8 @@ class Probe:
     def playback_state(self, connection, state):
         """1 playing, 2 paused, 3 stopped. A buffered stream has its own order to pause."""
         c = self.current
-        if self.forwarder and c and c.connection == connection and c.type == 96:
-            self.forwarder.paused(state != 1)
+        if self.router and c and c.connection == connection and c.type == 96:
+            self.router.airplay("paused", state != 1)
 
     def settings(self, values):
         with self.lock:
@@ -423,9 +440,27 @@ class Probe:
             self.settings(values)
         elif path == "/api/clear":
             self.clear()
+        elif path == "/api/control" and self.router:
+            self.router.control(values.get("action"))
+        elif path == "/api/inputs" and self.router and type(values.get("spotify")) is bool:
+            with self.lock:
+                self.spotify = values["spotify"]
+                self.save()
+            self.services.switch("spotify", self.spotify)
         else:
             return False
         return True
+
+    def now(self):
+        """What plays, for other apps too, such as wiim-volsync."""
+        now = self.router and self.router.now()
+        if not now:
+            return {"state": "idle"}
+        url = now.pop("artwork", None)
+        return {**now, "artwork": f"/api/artwork?k={zlib.crc32(url.encode()):x}" if url else None}
+
+    def artwork(self):
+        return inputs.artwork(self.router and self.router.source().track.get("artwork"))
 
     def clear(self):
         with self.lock:
@@ -439,6 +474,10 @@ class Probe:
                 "version": VERSION,
                 "announced": self.announced,
                 "label": self.label,
+                "relay": bool(self.router),
+                "spotify": self.spotify,
+                "plexamp": bool(self.router and "plexamp" in self.router.sources and self.router.sources["plexamp"].address),
+                "playing": self.now(),
                 "now": time.time(),
                 "sessions": self.all_sessions(),
                 "log": list(self.log)[-60:],
@@ -497,6 +536,12 @@ def make_handler(probe, page=HERE / "index.html"):
                 self.reply(200, page.read_bytes(), "text/html")
             elif self.path == "/api/state":
                 self.reply(200, probe.state())
+            elif self.path == "/api/now" and hasattr(probe, "router"):
+                self.reply(200, probe.now())
+            elif self.path.split("?")[0] == "/api/artwork" and hasattr(probe, "router"):
+                picture = probe.artwork()
+                kind = "image/png" if picture and picture[:4] == b"\x89PNG" else "image/jpeg"
+                self.reply(200, picture, kind) if picture else self.reply(404, {"error": "no artwork"})
             elif self.path == "/report.txt":
                 self.reply(200, probe.report(), "text/plain")
             elif self.path in getattr(probe, "FILES", {}):
@@ -570,6 +615,7 @@ class Services:
         *BUS,
         ("nqptp", ["nqptp"]),
         ("shairport", ["shairport-sync", "-v"]),
+        ("spotify", ["go-librespot", "--config_dir", str(DATA_DIR / "spotify")]),
     ]
 
     def __init__(self, probe, commands=COMMANDS):
@@ -578,6 +624,7 @@ class Services:
         self.processes = {}
         self.stopping = False
         self.conflict = False
+        self.off = set() if getattr(probe, "spotify", False) else {"spotify"}
 
     def start(self):
         for name, command in self.commands:
@@ -586,6 +633,9 @@ class Services:
 
     def run(self, name, command):
         while not self.stopping:
+            if name in self.off:
+                time.sleep(0.5)
+                continue
             if name == "avahi":
                 Path("/run/avahi-daemon/pid").unlink(missing_ok=True)
             process = subprocess.Popen(
@@ -598,9 +648,17 @@ class Services:
                     self.conflict = True
                     self.probe.add_log("probe", CONFLICT_HELP)
             code = process.wait()
-            if not self.stopping:
+            if not self.stopping and name not in self.off:
                 self.probe.add_log(name, f"stopped with code {code}, restarting in 3 s")
                 time.sleep(3)
+
+    def switch(self, name, on):
+        if on:
+            self.off.discard(name)
+        elif name not in self.off:
+            self.off.add(name)
+            if name in self.processes:
+                self.processes[name].terminate()
 
     def stop(self):
         self.stopping = True
@@ -619,6 +677,13 @@ def main():
     if probe.forwarder:
         probe.forwarder.start("/run/probe/audio")
         probe.add_log("probe", f"relaying to the sender {SENDER}")
+        spotify = inputs.Spotify(probe.router, RUN_DIR)
+        (DATA_DIR / "spotify").mkdir(exist_ok=True)
+        (DATA_DIR / "spotify" / "config.yml").write_text(spotify.config(SPOTIFY_NAME))
+        spotify.start()
+        inputs.Plexamp(probe.router).start()
+        probe.forwarder.on_command = probe.router.control
+        threading.Thread(target=probe.router.announce, daemon=True).start()
     listen(probe, RUN_DIR)
     probe.wire.listen(probe.add_log)
 
@@ -626,7 +691,8 @@ def main():
         with probe.lock:
             probe.save()
 
-    serve(probe, Services(probe), HERE / "index.html", save)
+    probe.services = Services(probe)
+    serve(probe, probe.services, HERE / "index.html", save)
 
 
 def serve(probe, services, page, save=lambda: None):

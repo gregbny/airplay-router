@@ -145,15 +145,15 @@ class ProbeTest(unittest.TestCase):
     def test_playback_state_of_a_realtime_stream(self):
         class Forwarder:
             calls = []
-            paused = calls.append
+            airplay_source = type("Source", (), {"event": lambda *_: None})()
+            sources = {}
+            now = staticmethod(lambda: None)
 
-            def session(self):
-                pass
+            def airplay(self, order, value=None):
+                if order in ("paused", "cut"):
+                    self.calls.append(order if value is None else value)
 
-            def cut(self):
-                self.calls.append("cut")
-
-        self.probe.forwarder = Forwarder()
+        self.probe.router = Forwarder()
         self.stream([2000.0])
         for kind, connection, state in (("command", 1, 2), ("command", 1, 1), ("command", 1, -1), ("command", 2, 2)):
             self.probe.event({"ev": kind, "conn": connection, "type": "", "state": state})

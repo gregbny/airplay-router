@@ -3,34 +3,37 @@
 Its web page chooses the speakers. Standard library only.
 """
 
+import base64
 import json
 import os
+import socket
 import struct
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections import deque
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import app
 import calibration
 import relay
+import sound
 
 OWNTONE = "http://127.0.0.1:3689"
 PIPE_DIR = Path("/run/relay")
 # A file named after the id of each speaker that gets buffered audio. OwnTone removes it if the speaker refuses.
 BUFFERED_DIR = Path("/run/buffered")
-# Likewise for each speaker that gets a single channel: "left" or "right"
-CHANNELS_DIR = Path("/run/channels")
+# Likewise for each speaker whose sound is changed: channels, level, equalizer. See sound.py
+SOUND_DIR = Path("/run/sound")
+# Where OwnTone sends the speakers' buttons
+COMMANDS = "/run/relay-commands.sock"
 # What each speaker plays instead of the relay's silence, see patches/ and calibration.py
 CALIBRATION_DIR = Path("/run/calibration")
 CALIBRATION_LEAD = 8  # seconds: the speakers connect and measure our clock
 # How long before its play time OwnTone takes a chunk in: more than Wi-Fi speakers need (about
 # 250 ms), less than what the receiver sends ahead (app.RELAY_LEAD).
 BUFFER_MS = 1000
-SIDES = ("left", "right")
 
 
 class Sender:
@@ -42,7 +45,15 @@ class Sender:
         self.file = data_dir / "sender.json"
         self.fixed = set()  # speakers whose volume something else drives, e.g. wiim-volsync
         self.buffered = set()  # speakers that can be silenced at once, see patches/
-        self.channels = {}  # id: "left" or "right", for speakers that don't get stereo
+        self.channels = {}  # id: one of sound.CHANNELS, for speakers that don't get stereo
+        self.sound = False  # the levels and equalizers are applied
+        self.eq = sound.FLAT  # for all the speakers
+        self.levels = {}  # id: dB
+        self.eqs = {}  # id: for one speaker, on top of the common one
+        self.profiles = {}  # name: settings of all the speakers
+        self.seen = set()  # every speaker found so far
+        self.now = None  # what plays, as the receiver tells it
+        self.told = None  # what OwnTone knows of it
         self.log = deque(maxlen=600)
         self.volume = None
         self.new_session = True
@@ -54,7 +65,12 @@ class Sender:
             saved = json.loads(self.file.read_text())
             self.fixed = {str(i) for i in saved["fixed"]}
             self.buffered = {str(i) for i in saved.get("buffered", []) if str(i).isdigit()}
-            self.channels = {i: c for i, c in dict(saved.get("channels", {})).items() if i.isdigit() and c in SIDES}
+            self.channels = {i: c for i, c in dict(saved.get("channels", {})).items() if i.isdigit() and c in sound.CHANNELS}
+            self.sound = saved.get("sound") is True
+            self.eq = sound.gains(saved.get("eq", sound.FLAT))
+            self.levels = {i: self.level(v) for i, v in saved.get("levels", {}).items() if i.isdigit()}
+            self.eqs = {i: sound.gains(v) for i, v in saved.get("eqs", {}).items() if i.isdigit()}
+            self.profiles = dict(saved.get("profiles", {}))
         except FileNotFoundError:
             pass
         except (ValueError, KeyError, TypeError) as error:
@@ -62,9 +78,8 @@ class Sender:
         BUFFERED_DIR.mkdir(parents=True, exist_ok=True)
         for speaker in self.buffered:
             (BUFFERED_DIR / speaker).touch()
-        CHANNELS_DIR.mkdir(parents=True, exist_ok=True)
-        for speaker, side in self.channels.items():
-            (CHANNELS_DIR / speaker).write_text(side)
+        SOUND_DIR.mkdir(parents=True, exist_ok=True)
+        self.write_sound()
         CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
         self.end_calibration()  # none may be left: its time could come again after a restart
 
@@ -92,14 +107,91 @@ class Sender:
             outputs = self.ask("/api/outputs")["outputs"]
         except (OSError, ValueError, KeyError):
             return None  # OwnTone is starting
-        return [
+        speakers = [
             {"id": o["id"], "name": o["name"], "type": o["type"], "selected": o["selected"],
              "volume": o["volume"], "offset_ms": o["offset_ms"], "follow": o["id"] not in self.fixed,
-             "channel": self.channels.get(o["id"], "both"), "buffered": o["id"] in self.buffered,
+             "channel": self.channels.get(o["id"], "both"), "level": self.levels.get(o["id"], 0),
+             "eq": self.eqs.get(o["id"], sound.FLAT), "buffered": o["id"] in self.buffered,
              "refused": o["id"] in self.buffered and not (BUFFERED_DIR / o["id"]).exists()}
             for o in outputs
             if o["type"].startswith("AirPlay") and o["name"] != app.NAME
         ]
+        if new := {s["id"] for s in speakers} - self.seen:
+            self.seen |= new
+            self.write_sound()
+        return speakers
+
+    @staticmethod
+    def level(value):
+        if type(value) not in (int, float) or not sound.MIN_LEVEL <= value <= 0:
+            raise ValueError("level")
+        return round(float(value), 1)
+
+    def write_sound(self):
+        """Returns the speakers that must connect again: those that got the sound as it came. The
+        others follow at once. When it is on every speaker has its file, so nothing reconnects later."""
+        with self.lock:
+            everyone = self.seen | set(self.channels) | set(self.levels) | set(self.eqs)
+            wanted = {i: {"channel": self.channels.get(i, "both"), "level": self.levels.get(i, 0) if self.sound else 0,
+                          "eq": self.eqs.get(i, sound.FLAT) if self.sound else sound.FLAT}
+                      for i in (everyone if self.sound else self.channels)}
+            files, new = sound.plan(wanted, self.eq if self.sound else sound.FLAT), set()
+            for path in SOUND_DIR.iterdir():
+                if path.name not in files:
+                    path.unlink()
+            for speaker, text in files.items():
+                path = SOUND_DIR / speaker
+                if not path.exists():
+                    new.add(speaker)
+                elif path.read_text() == text:
+                    continue
+                temporary = SOUND_DIR / (speaker + ".tmp")
+                temporary.write_text(text)
+                temporary.replace(path)
+            return new
+
+    def reconnect(self, speakers):
+        for speaker in self.speakers() or []:
+            if speaker["id"] in speakers and speaker["selected"]:
+                self.put(speaker["id"], {"selected": False})
+                if self.volume is not None:
+                    self.put(speaker["id"], {"volume": self.volume})
+                self.put(speaker["id"], {"selected": True})
+
+    def change_sound(self, values):
+        eq = sound.gains(values["eq"]) if "eq" in values else self.eq
+        with self.lock:
+            self.eq = eq
+            if type(values.get("on")) is bool:
+                self.sound = values["on"]
+            new = self.write_sound()
+            self.save()
+        self.reconnect(new)
+
+    def change_profile(self, values):
+        name = str(values.get("name", "")).strip()[:40]
+        if not name:
+            raise ValueError("name")
+        if values.get("action") == "delete":
+            self.profiles.pop(name, None)
+        elif values.get("action") == "save":
+            keys = ("selected", "follow", "buffered", "channel", "level", "eq", "offset_ms")
+            speakers = self.speakers()
+            if not speakers:
+                raise ValueError("no speaker yet")
+            self.profiles[name] = {"sound": self.sound, "eq": self.eq,
+                                   "speakers": {s["id"]: {k: s[k] for k in keys} for s in speakers}}
+        elif values.get("action") == "apply" and name in self.profiles:
+            profile = self.profiles[name]
+            self.change_sound({"on": profile["sound"], "eq": profile["eq"]})
+            for speaker in self.speakers() or []:
+                wanted = profile["speakers"].get(speaker["id"], {"selected": False})
+                different = {k: v for k, v in wanted.items() if v != speaker[k]}
+                if different:
+                    self.change({"id": speaker["id"], **different})
+        else:
+            raise ValueError("profile")
+        self.save()
 
     def calibrate(self, volume):
         """Each chosen speaker plays its own sweeps, once: something else listens, see calibration.html."""
@@ -139,13 +231,53 @@ class Sender:
                 self.apply_volume()
             self.calibration = None
 
+    def listen_commands(self):
+        """The buttons of the speakers, for the source."""
+        Path(COMMANDS).unlink(missing_ok=True)
+        commands = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        commands.bind(COMMANDS)
+
+        def loop():
+            while True:
+                command = commands.recv(64).decode("ascii", "replace")
+                self.add_log("sender", f"a speaker asks: {command}")
+                self.receiver.answer(relay.control_record(command=command))
+
+        threading.Thread(target=loop, daemon=True).start()
+
+    def tell_titles(self):
+        """OwnTone passes them on to the speakers."""
+        while True:
+            time.sleep(0.5)
+            now = self.now
+            if self.receiver.fd is None:
+                self.told = None
+            elif now and now != self.told:
+                try:
+                    pipe = os.open(self.receiver.pipe + ".metadata", os.O_WRONLY | os.O_NONBLOCK)
+                except OSError:
+                    continue  # it isn't playing yet
+                try:
+                    os.set_blocking(pipe, True)
+                    with open(pipe, "wb") as f:
+                        f.write(metadata(now))
+                    self.told = now
+                except OSError as error:
+                    self.add_log("sender", f"OwnTone doesn't take the titles: {error}")
+
     def control(self, values):
+        if "now" in values:
+            self.now = values["now"]
         if values.get("connected") or values.get("session"):
             self.end_calibration()
             self.no_stream = False
         if values.get("connected") and self.volume is not None:
             if not self.receiver.head:
                 self.apply_volume(everyone=True)  # the last one known: the new one comes with the stream
+            self.receiver.begin()
+        elif values.get("begin"):
+            self.volume = 25  # not the last ones OwnTone knows: they may be old, and loud
+            self.apply_volume(everyone=True)
             self.receiver.begin()
         if values.get("cut") and (until := self.receiver.cut()):
             try:
@@ -195,15 +327,19 @@ class Sender:
                 (BUFFERED_DIR / speaker).unlink(missing_ok=True)
             self.save()
             reconnect = True
-        if values.get("channel") in ("both", *SIDES) and values["channel"] != known[speaker]["channel"]:
-            if values["channel"] == "both":
-                del self.channels[speaker]
-                (CHANNELS_DIR / speaker).unlink(missing_ok=True)
-            else:
-                self.channels[speaker] = values["channel"]
-                (CHANNELS_DIR / speaker).write_text(values["channel"])
-            self.save()
-            reconnect = True
+        if values.get("channel") in sound.CHANNELS or "level" in values or "eq" in values:
+            level = self.level(values["level"]) if "level" in values else self.levels.get(speaker, 0)
+            eq = sound.gains(values["eq"]) if "eq" in values else self.eqs.get(speaker, sound.FLAT)
+            channel = values.get("channel", self.channels.get(speaker, "both"))
+            with self.lock:
+                for settings, value, neutral in ((self.levels, level, 0), (self.eqs, eq, sound.FLAT), (self.channels, channel, "both")):
+                    settings.pop(speaker, None)
+                    if value != neutral:
+                        settings[speaker] = value
+                new = self.write_sound()
+                self.save()
+            reconnect = reconnect or speaker in new
+            self.reconnect(new - {speaker})
         if type(values.get("offset_ms")) is int and -400 <= values["offset_ms"] <= 1000:
             self.put(speaker, {"offset_ms": values["offset_ms"]})
             reconnect = reconnect or values["offset_ms"] != known[speaker]["offset_ms"]
@@ -218,12 +354,14 @@ class Sender:
     def save(self):
         with self.lock:
             self.file.write_text(json.dumps({"fixed": sorted(self.fixed), "buffered": sorted(self.buffered),
-                                             "channels": self.channels}))
+                                             "channels": self.channels, "sound": self.sound, "eq": self.eq,
+                                             "levels": self.levels, "eqs": self.eqs, "profiles": self.profiles}))
 
     def state(self):
         r = self.receiver
         return {"version": app.VERSION, "speakers": self.speakers(), "playing": r.fd is not None,
                 "lead_ms": r.lead_ms, "written": r.written, "late": r.late, "volume": self.volume,
+                "sound": self.sound, "eq": self.eq, "profiles": sorted(self.profiles),
                 "calibration": self.calibration, "now_ns": time.monotonic_ns(),
                 "log": list(self.log)[-60:]}
 
@@ -237,6 +375,10 @@ class Sender:
     def post(self, path, values):
         if path == "/api/speaker":
             self.change(values)
+        elif path == "/api/sound":
+            self.change_sound(values)
+        elif path == "/api/profile":
+            self.change_profile(values)
         elif path == "/api/calibration" and values.get("stop"):
             self.end_calibration()
         elif path == "/api/calibration" and type(values.get("volume")) is int and 0 < values["volume"] <= 60:
@@ -244,6 +386,22 @@ class Sender:
         else:
             return False
         return True
+
+
+def metadata(now):
+    """What plays, as Shairport Sync writes it and OwnTone reads it."""
+    def item(kind, code, data):
+        return (f"<item><type>{kind.encode().hex()}</type><code>{code.encode().hex()}</code><length>{len(data)}</length>\n"
+                f'<data encoding="base64">\n{base64.b64encode(data).decode()}</data></item>\n')
+
+    items = [item("core", code, (now.get(key) or " ").encode()) for code, key in
+             (("minm", "title"), ("asar", "artist"), ("asal", "album"))]
+    start, position, length = relay.RATE, now.get("position_ms") or 0, now.get("duration_ms") or 0
+    if length:
+        items.append(item("ssnc", "prgr", "/".join(str(start + ms * relay.RATE // 1000) for ms in (0, position, length)).encode()))
+    if now.get("artwork"):
+        items.append(item("ssnc", "PICT", base64.b64decode(now["artwork"])))
+    return "".join(items).encode()
 
 
 def write_config(data_dir):
@@ -268,5 +426,7 @@ def main():
     app.write_avahi_config(interface, "airplay-router-sender")
     write_config(app.DATA_DIR)
     sender.receiver.start()  # creates the pipe before OwnTone looks for it
+    sender.listen_commands()
+    threading.Thread(target=sender.tell_titles, daemon=True).start()
     services = app.Services(sender, [*app.Services.BUS, ("owntone", ["owntone", "-f", "-c", "/etc/owntone.conf"])])
     app.serve(sender, services, app.HERE / "sender.html")

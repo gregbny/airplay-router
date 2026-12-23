@@ -29,6 +29,14 @@ RUN git init -q /owntone && cd /owntone \
     && make -j"$(nproc)" && make DESTDIR=/out install && rm -rf /out/etc /out/var /out/usr/share \
     && mkdir -p /out/usr/share/owntone/htdocs  # OwnTone doesn't start without it
 
+FROM alpine:3.23 AS spotify
+RUN apk add --no-cache alsa-lib-dev flac-dev git go libogg-dev libvorbis-dev mpg123-dev musl-dev gcc pax-utils
+# Pinned to a commit: go-librespot 0.10.8
+RUN git init -q /go-librespot && cd /go-librespot \
+    && git fetch -q --depth 1 https://github.com/devgianlu/go-librespot e03bec6f0ee6308ddfdcc870da9f743bdea1fe99 \
+    && git checkout -q FETCH_HEAD && CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o /out/usr/local/bin/go-librespot ./cmd/daemon \
+    && scanelf --needed --nobanner --format '%n#p' /out/usr/local/bin/go-librespot | tr ',' '\n' | sort -u | sed 's/^/so:/' > /libraries
+
 FROM alpine:3.23
 RUN apk add --no-cache avahi dbus ffmpeg-libavcodec ffmpeg-libavformat ffmpeg-libavutil \
     ffmpeg-libswresample glib libconfig libgcrypt libplist libsodium libcrypto3 libuuid popt \
@@ -38,6 +46,9 @@ RUN apk add --no-cache avahi dbus ffmpeg-libavcodec ffmpeg-libavformat ffmpeg-li
     && rm -f /etc/avahi/services/*.service && mkdir -p /run/dbus
 COPY --from=build /nqptp/nqptp /shairport-sync/shairport-sync /usr/local/bin/
 COPY --from=owntone /out/ /
+COPY --from=spotify /out/ /
+COPY --from=spotify /libraries /tmp/libraries
+RUN apk add --no-cache $(grep -v musl /tmp/libraries) && rm /tmp/libraries
 COPY probe /app
 ARG VERSION=dev
 ENV VERSION=$VERSION PORT=8091 AIRPLAY_PORT=7000 NAME="Maison (test)" DATA_DIR=/data PYTHONUNBUFFERED=1

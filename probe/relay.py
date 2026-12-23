@@ -165,8 +165,11 @@ class Forwarder:
         self.retry = 0
         self.volume = None
         self.failed = False
+        self.connections = 0
         self.chunks = 0
         self.quiet_until = 0  # play time: the audio due before it is dropped, the sender's container fills in
+        self.on_command = lambda command: None  # a button of a speaker
+        self.router = None  # when there are other sources than AirPlay, see inputs.py
 
     def start(self, pipe):
         if not os.path.exists(pipe):
@@ -181,11 +184,13 @@ class Forwarder:
             for flags, play_time, audio in parser.feed(os.read(fd, 65536)):
                 if flags & (FLUSH | STOP):
                     chunker.take()
-                if flags & STOP:
+                if flags & STOP and (not self.router or self.router.airplay_active()):
                     self.send(control_record(stop=True))
                 if flags & TIMED and audio:
                     for start, chunk in chunker.add(play_time + raw_to_monotonic(), audio):
                         self.chunks += 1
+                        if self.router and not self.router.offer("airplay", chunk):
+                            continue
                         if start >= self.quiet_until:
                             self.send(audio_record(start, chunk))
 
@@ -201,12 +206,16 @@ class Forwarder:
         self.send(control_record(cut=True))
 
     def set_volume(self, db):
-        self.volume = percent(db)
-        self.send(control_record(volume=self.volume))
+        self.set_percent(percent(db))
 
-    def connected(self):
-        """A sender is there: its stream comes a second or two later, the speakers can get ready."""
-        self.send(control_record(connected=True))
+    def set_percent(self, volume):
+        self.volume = volume
+        self.send(control_record(volume=volume))
+
+    def connected(self, begin=False):
+        """A sender is there: its stream comes a second or two later, the speakers can get ready.
+        `begin`: even if the volume isn't known."""
+        self.send(control_record(connected=True, begin=begin))
 
     def session(self):
         self.quiet_until = 0
@@ -232,6 +241,8 @@ class Forwarder:
                 self.connection.sendall(control_record(volume=self.volume))
             self.log("relay", f"connected to the sender {self.address}")
             self.failed = False
+            self.connections += 1
+            threading.Thread(target=self.listen, args=(self.connection,), daemon=True).start()
             return True
         except OSError as error:
             if not self.failed:
@@ -239,6 +250,31 @@ class Forwarder:
             self.failed = True
             self.close()
             return False
+
+    def listen(self, connection):
+        """What the sender's container answers: the buttons of the speakers. Never changes the
+        connection's timeout, `send` relies on it."""
+        data = b""
+        try:
+            while self.connection is connection:
+                if not select.select([connection], [], [], 2)[0]:
+                    continue
+                received = connection.recv(4096)
+                if not received:
+                    return  # `send` will find out
+                data += received
+                while len(data) >= RECORD.size:
+                    magic, length, _ = RECORD.unpack(data[: RECORD.size])
+                    if magic != CONTROL or length > 4096:
+                        raise ValueError("not an answer")
+                    if len(data) < RECORD.size + length:
+                        break
+                    body, data = data[RECORD.size : RECORD.size + length], data[RECORD.size + length :]
+                    if command := json.loads(body).get("command"):
+                        self.on_command(command)
+        except (OSError, ValueError) as error:
+            if self.connection is connection:
+                self.log("relay", f"the speakers' buttons are lost: {error}")
 
     def close(self):
         if self.connection:
@@ -268,6 +304,7 @@ class Receiver:
         self.blocked_until = 0
         self.log = log
         self.fd = None
+        self.connection = None
         self.lock = threading.Lock()
         self.idle_at = 0
         self.head = None  # play time of what comes after the last record written, None if closed
@@ -292,11 +329,19 @@ class Receiver:
             self.log("relay", f"receiver connected from {address[0]}")
             try:
                 with connection, connection.makefile("rb") as stream:
+                    self.connection = connection
                     self.serve(stream)
             except (OSError, ValueError) as error:
                 self.log("relay", f"connection dropped: {error}")
+            self.connection = None
             self.log("relay", "receiver disconnected")
             self.idle_at = 0
+
+    def answer(self, record):
+        try:
+            self.connection.sendall(record)
+        except (AttributeError, OSError):
+            self.log("relay", "no receiver to tell")
 
     def serve(self, stream):
         while len(header := stream.read(RECORD.size)) == RECORD.size:

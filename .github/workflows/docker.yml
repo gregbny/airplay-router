@@ -2,7 +2,7 @@ name: Docker image
 
 on:
   push:
-    branches: [main, 'relay*']
+    branches: [main, dev, 'relay*']
   workflow_dispatch:
 
 permissions:
@@ -17,6 +17,8 @@ jobs:
       - run: python3 tests/test_probe.py
         timeout-minutes: 2
       - run: python3 tests/test_relay.py
+        timeout-minutes: 2
+      - run: python3 tests/test_inputs.py
         timeout-minutes: 2
       - run: node tests/test_calibration.mjs
         timeout-minutes: 2
@@ -36,18 +38,18 @@ jobs:
         env:
           SOAK: ${{ endsWith(github.ref, '-soak') && 420 || 0 }}
       - uses: docker/login-action@v3
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
         with:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.ref == 'refs/heads/dev' && 'dev' || 'latest' }}
             ghcr.io/${{ github.repository }}:${{ steps.version.outputs.version }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           build-args: VERSION=${{ steps.version.outputs.version }}

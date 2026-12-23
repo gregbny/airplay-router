@@ -177,7 +177,7 @@ class SenderTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)
         sender.BUFFERED_DIR = self.path / "buffered"
-        sender.CHANNELS_DIR = self.path / "channels"
+        sender.SOUND_DIR = self.path / "sound"
         sender.CALIBRATION_DIR = self.path / "calibration"
         self.sender, self.puts = sender.Sender(self.path), []
         outputs = [{"id": i, "name": n, "type": t, "selected": True, "volume": 50, "offset_ms": 0}
@@ -199,7 +199,8 @@ class SenderTest(unittest.TestCase):
         for values in ({"session": True}, {"volume": 20}, {"volume": 30}):
             self.sender.control(values)
         self.assertEqual(self.puts, [("1", {"volume": 20}), ("2", {"volume": 20}), ("1", {"volume": 30})])
-        self.assertEqual(json.loads((self.path / "sender.json").read_text()), {"fixed": ["2"], "buffered": [], "channels": {}})
+        saved = json.loads((self.path / "sender.json").read_text())
+        self.assertEqual((saved["fixed"], saved["buffered"], saved["channels"]), (["2"], [], {}))
 
     def test_speakers_get_ready_as_soon_as_a_sender_connects(self):
         begun = []
@@ -235,14 +236,58 @@ class SenderTest(unittest.TestCase):
         self.sender.change({"id": "1", "channel": "left"})
         self.assertEqual(self.puts, [("1", {"selected": False}), ("1", {"selected": True})])
         self.assertEqual([s["channel"] for s in self.sender.speakers()], ["left", "both"])
-        self.assertEqual((sender.CHANNELS_DIR / "1").read_text(), "left")
-        (sender.CHANNELS_DIR / "1").unlink()  # a new container
+        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "1 0 1 0\n")
+        (sender.SOUND_DIR / "1").unlink()  # a new container
         self.assertEqual(sender.Sender(self.path).channels, {"1": "left"})
-        self.assertEqual((sender.CHANNELS_DIR / "1").read_text(), "left")
+        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "1 0 1 0\n")
+        self.puts.clear()
+        self.sender.change({"id": "1", "channel": "swapped"})  # it has its own stream: nothing to interrupt
+        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), ([], "0 1 1 0\n"))
         self.sender.change({"id": "1", "channel": "both"})
-        self.assertFalse((sender.CHANNELS_DIR / "1").exists())
+        self.assertFalse((sender.SOUND_DIR / "1").exists())
         self.sender.change({"id": "1", "channel": "../x"})
         self.assertEqual(self.sender.channels, {})
+
+    def test_levels_and_equalizer_wait_for_the_switch(self):
+        files = lambda: sorted(p.name for p in sender.SOUND_DIR.iterdir())
+        self.sender.change({"id": "1", "level": -6})
+        self.assertEqual((files(), self.puts), ([], []))
+        self.sender.post("/api/sound", {"on": True})
+        self.assertEqual(files(), ["1", "2"])
+        self.assertEqual([p[0] for p in self.puts], ["1", "1", "2", "2"])  # both connect again, only now
+        self.assertEqual((sender.SOUND_DIR / "2").read_text(), "1 0 0 1\n")
+        self.assertAlmostEqual(float((sender.SOUND_DIR / "1").read_text().split()[0]), 0.501, 3)
+        self.puts.clear()
+        self.sender.post("/api/sound", {"eq": [6, 0, 0, 0, 0]})
+        rows = [(sender.SOUND_DIR / i).read_text().splitlines() for i in "12"]
+        self.assertEqual(([len(r) for r in rows], self.puts), ([2, 2], []))
+        left = [float(r[0].split()[0]) for r in rows]
+        self.assertAlmostEqual(left[0] / left[1], 0.501, 3)  # what avoids clipping keeps the balance
+        self.assertLess(left[1], 0.52)
+        for bad in ({"eq": [99, 0, 0, 0, 0]}, {"eq": [1]}):
+            self.assertRaises(ValueError, self.sender.post, "/api/sound", bad)
+        self.assertRaises(ValueError, self.sender.change, {"id": "1", "level": 3})
+        again = sender.Sender(self.path)
+        self.assertEqual((again.sound, again.eq[0], again.levels), (True, 6, {"1": -6}))
+        self.sender.post("/api/sound", {"on": False})
+        self.assertEqual((files(), self.puts), ([], []))
+
+    def test_a_profile_changes_only_what_differs(self):
+        self.sender.post("/api/profile", {"action": "save", "name": " Salon "})
+        self.sender.change({"id": "1", "channel": "mono", "level": -3})
+        self.puts.clear()
+        self.sender.post("/api/profile", {"action": "apply", "name": "Salon"})
+        self.assertEqual((self.puts, self.sender.channels, self.sender.levels), ([], {}, {}))
+        self.assertEqual(sender.Sender(self.path).profiles.keys(), {"Salon"})
+        self.sender.post("/api/profile", {"action": "delete", "name": "Salon"})
+        self.assertRaises(ValueError, self.sender.post, "/api/profile", {"action": "apply", "name": "Salon"})
+
+    def test_titles_as_shairport_sync_writes_them(self):
+        text = sender.metadata({"title": "Où", "artist": None, "album": "B", "duration_ms": 2000, "position_ms": 1000,
+                                "artwork": "/9g="}).decode()
+        self.assertIn("<code>6d696e6d</code><length>3</length>", text)
+        self.assertEqual(text.count("<item>"), 5)
+        self.assertIn(sender.base64.b64encode(b"44100/88200/132300").decode(), text)
 
     def test_the_sound_is_cut_only_if_there_is_some(self):
         asked = []
