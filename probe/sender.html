@@ -46,6 +46,7 @@ const T = {
   en: { title:"Relay speakers", intro:"What the virtual speaker receives is played here, in sync.", follow:"Follows the sender's volume",
     buffered:"Instant pause (buffered audio, experimental)", refused:"refused by this speaker, normal mode in use",
     offset:"Delay (ms, + = later)", offsetName:"delay", channel:"Channel", both:"Stereo", left:"Left only", right:"Right only", swapped:"Left and right swapped", mono:"Mono (voices to the front)", ambience:"Ambience (without what is in the middle)",
+    film:"5.1 film", films:{ stereo:"Stereo, as usual", front:"In front: voices and front", back:"Back: ambience and bass", back_swapped:"Back, left and right swapped" },
     more:"Settings", off:"off", eq:"equalizer", level:"Level", bands:["Bass", "Low mids", "Mids", "High mids", "Treble"], sound:"Levels and equalizer",
     soundHelp:"Off: the sound goes through untouched. Turning it on reconnects the speakers for about 3 seconds, after that everything is heard at once. It adds no delay.",
     profiles:"Profiles", save:"Save", name:"Living room, evening…", profilesHelp:"A profile keeps the chosen speakers and all their settings, delays included.", none_saved:"None yet.", remove:"Delete this profile?", receiver:"What is playing, and the sources", playing:"Relaying", idle:"Waiting for audio.", starting:"OwnTone is starting…", none:"No speaker found yet.",
@@ -54,6 +55,7 @@ const T = {
   fr: { title:"Enceintes du relais", intro:"Ce que reçoit l'enceinte virtuelle est joué ici, en synchro.", follow:"Suit le volume de l'émetteur",
     buffered:"Pause immédiate (audio buffered, à l'essai)", refused:"refusé par cette enceinte, mode normal utilisé",
     offset:"Délai (ms, + = plus tard)", offsetName:"délai", channel:"Canal", both:"Stéréo", left:"Gauche seule", right:"Droite seule", swapped:"Gauche et droite inversées", mono:"Mono (voix en avant)", ambience:"Ambiance (sans ce qui est au centre)",
+    film:"Film 5.1", films:{ stereo:"Stéréo, comme d'habitude", front:"Devant : voix et avant", back:"Arrière : ambiance et graves", back_swapped:"Arrière, gauche et droite inversées" },
     more:"Réglages", off:"désactivé", eq:"égaliseur", level:"Niveau", bands:["Graves", "Bas-médiums", "Médiums", "Hauts-médiums", "Aigus"], sound:"Niveaux et égaliseur",
     soundHelp:"Désactivé : le son passe intact. L'activer reconnecte les enceintes pendant environ 3 secondes, ensuite tout s'entend aussitôt. Aucun délai ajouté.",
     profiles:"Profils", save:"Enregistrer", name:"Salon, soirée…", profilesHelp:"Un profil garde les enceintes choisies et tous leurs réglages, délais compris.", none_saved:"Aucun pour l'instant.", remove:"Supprimer ce profil ?", receiver:"Ce qui joue, et les sources", playing:"Relais en cours", idle:"En attente de son.", starting:"OwnTone démarre…", none:"Aucune enceinte trouvée pour l'instant.",
@@ -108,14 +110,18 @@ function speaker(s) {
   c.append(...["both", "left", "right", "swapped", "mono", "ambience"].map(v => new Option(t[v], v))); c.value = s.channel;
   c.onchange = () => change({ id:s.id, channel:c.value });
   channel.append(t.channel + " ", c);
+  const film = document.createElement("label"), m = document.createElement("select"); film.className = "more";
+  m.append(...Object.entries(t.films).map(([v, text]) => new Option(text, v))); m.value = s.film;
+  m.onchange = () => change({ id:s.id, film:m.value });
+  film.append(t.film + " ", m);
   const more = document.createElement("details"), summary = document.createElement("summary"); more.className = "more"; summary.textContent = t.more;
   more.open = open.has(s.id); more.ontoggle = () => more.open ? open.add(s.id) : open.delete(s.id);
-  more.append(summary, ...[follow, buffered, channel, offset].map(e => (e.classList.remove("more"), e)));
+  more.append(summary, ...[follow, buffered, channel, film, offset].map(e => (e.classList.remove("more"), e)));
   if (sound) more.append(slider(t.level, s.level, -24, 0, "level" + s.id, v => change({ id:s.id, level:v }))[0], ...equalizer(s.eq, "eq" + s.id, eq => change({ id:s.id, eq })));
   // What is set, without opening the settings
   const set = document.createElement("p"); set.className = "soft more"; set.style.margin = 0;
   set.textContent = [s.offset_ms && `${t.offsetName} ${s.offset_ms.toLocaleString(lang)} ms`, s.level && `${t.level.toLowerCase()} ${dB(s.level)}${sound ? "" : ` (${t.off})`}`,
-    s.channel != "both" && t[s.channel], s.eq.some(x => x) && `${t.eq}${sound ? "" : ` (${t.off})`}`].filter(Boolean).join(" · ");
+    s.channel != "both" && t[s.channel], s.film != "stereo" && `${t.film.toLowerCase()} : ${t.films[s.film].toLowerCase()}`, s.eq.some(x => x) && `${t.eq}${sound ? "" : ` (${t.off})`}`].filter(Boolean).join(" · ");
   div.append(name, set, more);
   return div;
 }
@@ -141,7 +147,7 @@ function show(s) {
   $("receiver").hidden = !s.receiver; $("receiver").firstChild.href = `http://${s.receiver}:8091/`;
   $("version").textContent = `(${s.version})`;
   $("status").textContent = !s.speakers ? t.starting : s.playing ? `${t.playing}${s.late ? ` · ${s.late} ${t.late}` : ""}` : t.idle;
-  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.buffered, x.refused, x.offset_ms, x.channel, x.level, x.eq])) + sound;
+  const key = JSON.stringify((s.speakers || []).map(x => [x.id, x.name, x.selected, x.follow, x.buffered, x.refused, x.offset_ms, x.channel, x.film, x.level, x.eq])) + sound;
   if (key != shown && !/number|select|range/.test(document.activeElement?.type)) {
     shown = key;
     $("speakers").replaceChildren(...(s.speakers?.length ? s.speakers.map(speaker) : [s.speakers ? t.none : ""]));

@@ -345,7 +345,9 @@ class Probe:
         self.keep = keep.Keep(self.forwarder, self.router.airplay_source, self.add_log, run_dir / "keep") if SENDER else None
         self.inputs_file = data_dir / "inputs.json"
         self.ear = ear.Ear(os.environ.get("PLEX_URL", "").strip(), os.environ.get("PLEX_TOKEN", "").strip(), self.add_log)
-        self.films = False  # recognise the films, without changing the sound
+        self.films = False  # recognise the films
+        self.replace = self.evening = False  # and play their 5.1, with the loud parts held back
+        self.bass = 0.0  # dB, in the films
         self.silence = False  # a realtime stream that goes silent at once is paused
         self.services = None
         self.load()
@@ -354,7 +356,9 @@ class Probe:
     def load(self):
         try:
             saved = json.loads(self.inputs_file.read_text())
-            self.films, self.silence = (saved.get(k) is True for k in ("films", "silence"))
+            self.films, self.silence, self.replace, self.evening = (saved.get(k) is True for k in ("films", "silence", "replace", "evening"))
+            if type(saved.get("bass")) in (int, float):
+                self.bass = max(-12.0, min(6.0, float(saved["bass"])))
             if self.keep:
                 self.keep.switch(saved.get("keep") is True)
         except (OSError, ValueError, AttributeError):
@@ -371,7 +375,8 @@ class Probe:
 
     def save(self):
         sessions = self.all_sessions()
-        self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence, "keep": self.keeps()}))
+        self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence, "keep": self.keeps(),
+                                               "replace": self.replace, "evening": self.evening, "bass": self.bass}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
             json.dumps({"announced": self.announced, "label": self.label, "sessions": sessions})
@@ -537,18 +542,28 @@ class Probe:
             self.clear()
         elif path == "/api/control" and self.router:
             self.router.control(values.get("action"))
-        elif path == "/api/inputs" and self.router and any(type(values.get(k)) is bool for k in ("films", "silence", "keep")):
+        elif path == "/api/inputs" and self.router and any(
+                type(values.get(k)) is bool for k in ("films", "silence", "keep", "replace", "evening")) | ("bass" in values):
             with self.lock:
-                for k in ("films", "silence"):
+                if "bass" in values:
+                    if type(values["bass"]) not in (int, float) or not -12 <= values["bass"] <= 6:
+                        raise ValueError("bass")
+                    self.bass = float(values["bass"])
+                for k in ("films", "silence", "replace", "evening"):
                     if type(values.get(k)) is bool:
                         setattr(self, k, values[k])
                 if type(values.get("keep")) is bool and self.keep:
                     self.keep.switch(values["keep"])
                 self.save()
-            self.ear.switch(self.films)
+            self.tell_ear()
         else:
             return False
         return True
+
+    def tell_ear(self):
+        self.ear.set(replace=self.replace, evening=self.evening, bass=self.bass)
+        if self.films != self.ear.on:
+            self.ear.switch(self.films)
 
     def now(self):
         """What plays, for other apps too, such as wiim-volsync."""
@@ -773,8 +788,9 @@ def main():
     write_receiver_config()
     if probe.forwarder:
         probe.forwarder.ear = probe.ear
+        probe.ear.play = lambda start, sound: probe.forwarder.send(relay.film_record(start, sound))
         probe.ear.start()
-        probe.ear.switch(probe.films)
+        probe.tell_ear()
         probe.forwarder.start("/run/probe/audio")
         probe.add_log("probe", f"relaying to the sender {SENDER}")
         inputs.Spotify(probe.router).start()

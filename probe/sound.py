@@ -16,6 +16,8 @@ CHANNELS = {
     "mono": (0.5, 0.5, 0.5, 0.5),  # what is in the middle, voices often are, comes out the strongest
     "ambience": (0.5, -0.5, -0.5, 0.5),  # without what is in the middle
 }
+# What it plays while a film is recognised, see stage.py
+FILMS = ("stereo", "front", "back", "back_swapped")
 BANDS = (("lowshelf", 80), ("peak", 250), ("peak", 1000), ("peak", 4000), ("highshelf", 10000))
 MAX_GAIN = 12
 MIN_LEVEL = -24
@@ -56,7 +58,7 @@ def peak(coefficients):
 
 
 def plan(speakers, eq=FLAT):
-    """{id: {delay in ms, channel, level, eq}} -> {id: text of its file}. What would clip lowers all the speakers
+    """{id: {delay in ms, film, channel, level, eq}} -> {id: text of its file}. What would clip lowers all the speakers
     alike, so that they keep their balance."""
     chains = {i: filters(s["eq"], eq) for i, s in speakers.items()}
     over = max([0, *(peak(chains[i]) + s["level"] for i, s in speakers.items() if chains[i])])
@@ -64,7 +66,7 @@ def plan(speakers, eq=FLAT):
     for i, s in speakers.items():
         scale = 10 ** ((s["level"] - over) / 20)
         rows = [[x * scale for x in CHANNELS[s["channel"]]], *chains[i]]
-        files[i] = f"{round(s['delay'] * RATE / 1000)} " + "".join(" ".join(f"{x:.12g}" for x in row) + "\n" for row in rows)
+        files[i] = f"{round(s['delay'] * RATE / 1000)} {FILMS.index(s['film'])} " + "".join(" ".join(f"{x:.12g}" for x in row) + "\n" for row in rows)
     return files
 
 

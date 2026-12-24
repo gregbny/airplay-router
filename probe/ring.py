@@ -1,0 +1,73 @@
+"""Where the sender's container leaves the sound of a film for OwnTone, which reads it at the time of the stereo it
+replaces: see film_apply() in patches/. What isn't there in time isn't missed, the stereo is played.
+
+Four channels: the speakers in front, then those at the back. A frame's place is its time, in frames.
+"""
+
+import mmap
+import os
+import struct
+
+RATE = 44100
+FRAME = 8  # bytes: 16 bits, 4 channels
+SIZE = 1 << 18  # frames, about 6 s
+HEAD = struct.Struct("=II4q")  # version, odd while it changes; size; two spans of frames that are there
+DATA = 64
+NEAR = 2  # frames: less than this is rounding
+
+
+def place(ns):
+    return (ns * RATE + 500_000_000) // 1_000_000_000
+
+
+class Ring:
+    def __init__(self, path):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            os.ftruncate(fd, DATA + SIZE * FRAME)
+            self.memory = mmap.mmap(fd, DATA + SIZE * FRAME)
+        finally:
+            os.close(fd)
+        self.version = 0
+        self.spans = [(0, 0), (0, 0)]  # the one that grows, the one before
+        self.head()
+
+    def head(self):
+        size = struct.pack("=I", SIZE)
+        self.version += 1
+        self.memory[0:4] = struct.pack("=I", self.version & 0xFFFFFFFF)
+        self.memory[4 : HEAD.size] = size + struct.pack("=4q", *self.spans[0], *self.spans[1])
+        self.version += 1
+        self.memory[0:4] = struct.pack("=I", self.version & 0xFFFFFFFF)
+
+    def write(self, at, sound):
+        """From this place on. Returns where the next one would be."""
+        (first, end), before = self.spans
+        if abs(at - end) <= NEAR:
+            at = end
+        else:
+            if first < end:
+                before = first, end
+            first = end = at
+        after = at + len(sound) // FRAME
+        # what is overwritten isn't there any more
+        first = max(first, after - SIZE)
+        before = max(before[0], after - SIZE), min(before[1], first) if before[0] < first else before[1]
+        if before[0] >= before[1] or before[0] >= first:
+            before = 0, 0
+        self.spans = [(first, end), before]
+        self.head()
+        begin, cut = at % SIZE * FRAME, (SIZE - at % SIZE) * FRAME
+        self.memory[DATA + begin : DATA + begin + min(cut, len(sound))] = sound[:cut]
+        if len(sound) > cut:
+            self.memory[DATA : DATA + len(sound) - cut] = sound[cut:]
+        self.spans[0] = first, after
+        self.head()
+        return after
+
+    def read(self, at, count):
+        """What is there, for the tests: as OwnTone does. None if not all of it is."""
+        if not any(first <= at and at + count <= end for first, end in self.spans):
+            return None
+        sound = b"".join(self.memory[DATA + i % SIZE * FRAME : DATA + i % SIZE * FRAME + FRAME] for i in range(at, at + count))
+        return sound

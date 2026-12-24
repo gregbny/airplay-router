@@ -1,4 +1,5 @@
-"""Gives the AirPlay audio to listener.py, a separate program, and keeps what it says for the page.
+"""Gives the AirPlay audio to listener.py, a separate program, and keeps what it says for the page. What it makes of the
+film goes on to the sender's container, if that is wanted.
 
 `hear` only puts the chunk in a list: the sound never waits for the recognition. Standard library only.
 """
@@ -30,6 +31,9 @@ class Ear:
         self.status = "idle"
         self.films = []  # numbers of each film, see listener.Watched
         self.runs = 0
+        self.settings = {"replace": False, "evening": False, "bass": 0}
+        self.play = lambda start, sound: None  # what the speakers get instead of the stereo, see stage.py
+        self.new_settings = False
 
     def start(self):
         threading.Thread(target=self.feed, daemon=True).start()
@@ -41,6 +45,10 @@ class Ear:
             self.status = "idle"
             if self.process:
                 self.process.kill()
+
+    def set(self, **settings):
+        self.settings = {**self.settings, **settings}
+        self.new_settings = True
 
     def hear(self, start, audio):
         if self.on:
@@ -61,6 +69,9 @@ class Ear:
             try:
                 if not self.process or self.process.poll() is not None:
                     self.run()
+                if self.new_settings:
+                    self.new_settings = False
+                    self.process.stdin.write(relay.control_record(**self.settings))
                 self.process.stdin.write(relay.audio_record(start, audio))
                 self.process.stdin.flush()
             except (OSError, ValueError) as error:
@@ -72,8 +83,19 @@ class Ear:
     def run(self):
         # one thread for the computing: the rest of the machine is for the sound
         env = {**os.environ, "PLEX_URL": self.address, "PLEX_TOKEN": self.token, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
-        self.process = subprocess.Popen(self.COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        films, output = os.pipe()
+        env["FILM_FD"] = str(output)
+        try:
+            self.process = subprocess.Popen(self.COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+                                            pass_fds=(output,))
+        except OSError:
+            os.close(films)
+            raise
+        finally:
+            os.close(output)
         self.runs += 1
+        self.new_settings = True
+        threading.Thread(target=self.film, args=(films,), daemon=True).start()
         threading.Thread(target=self.read, args=(self.process, self.runs), daemon=True).start()
 
     def read(self, process, run):
@@ -86,6 +108,14 @@ class Ear:
                 self.log("films", line.replace(self.token, "***") if self.token else line)
         process.wait()
 
+    def film(self, pipe):
+        with open(pipe, "rb") as stream:
+            while len(head := stream.read(relay.RECORD.size)) == relay.RECORD.size:
+                _, length, start = relay.RECORD.unpack(head)
+                sound = stream.read(length)
+                if self.on and self.settings["replace"] and len(sound) == length:
+                    self.play(start, sound)
+
     def take(self, said, run):
         if "log" in said:
             self.log("films", said["log"])
@@ -95,13 +125,13 @@ class Ear:
             self.films = [f for f in self.films if f["id"] != film["id"]][-MAX_FILMS + 1 :] + [film]
 
     def state(self):
-        return {"plex": bool(self.address), "on": self.on, "status": self.status, "films": self.films}
+        return {"plex": bool(self.address), "on": self.on, "status": self.status, "films": self.films, **self.settings}
 
     def lines(self):
         """For the report."""
-        lines = ["", "--- films recognised (listening only) ---", f"on={self.on} plex={bool(self.address)} status={self.status}"]
+        lines = ["", "--- films recognised ---", f"on={self.on} plex={bool(self.address)} status={self.status} {self.settings}"]
         for f in self.films:
             lines.append(f"film {f['id']} [{f['app']}] tracks={json.dumps(f['tracks'])}")
             lines.append("   " + " ".join(f"{k}={f[k]}" for k in ("track", "heard", "matched", "in_time", "first", "found", "lost", "slips",
-                                                                  "error", "gain", "levels", "plex_off", "reading")))
+                                                                  "error", "gain", "levels", "plex_off", "reading", "best", "replaced")))
         return lines

@@ -223,6 +223,7 @@ class SenderTest(unittest.TestCase):
         sender.BUFFERED_DIR = self.path / "buffered"
         sender.SOUND_DIR = self.path / "sound"
         sender.CALIBRATION_DIR = self.path / "calibration"
+        sender.FILM_FILE = self.path / "film"
         self.sender, self.puts = sender.Sender(self.path), []
         outputs = [{"id": i, "name": n, "type": t, "selected": True, "volume": 50, "offset_ms": 0}
                    for i, n, t in (("1", "Cuisine", "AirPlay 2"), ("2", "Salon", "AirPlay 2"),
@@ -343,7 +344,7 @@ class SenderTest(unittest.TestCase):
         self.sender.ask = ask
         for _ in range(2):
             self.assertEqual([s["offset_ms"] for s in self.sender.speakers()], [0, 4])
-        self.assertEqual((self.puts, (sender.SOUND_DIR / "2").read_text()), ([("2", {"offset_ms": 0})], "176 1 0 0 1\n"))
+        self.assertEqual((self.puts, (sender.SOUND_DIR / "2").read_text()), ([("2", {"offset_ms": 0})], "176 0 1 0 0 1\n"))
 
     def test_a_speaker_may_get_one_channel(self):
         self.sender.change({"id": "1", "channel": "both"})  # as before
@@ -351,17 +352,29 @@ class SenderTest(unittest.TestCase):
         self.sender.change({"id": "1", "channel": "left"})
         self.assertEqual(self.puts, [("1", {"selected": False}), ("1", {"selected": True})])
         self.assertEqual([s["channel"] for s in self.sender.speakers()], ["left", "both"])
-        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "0 1 0 1 0\n")
+        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "0 0 1 0 1 0\n")
         (sender.SOUND_DIR / "1").unlink()  # a new container
         self.assertEqual(sender.Sender(self.path).channels, {"1": "left"})
-        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "0 1 0 1 0\n")
+        self.assertEqual((sender.SOUND_DIR / "1").read_text(), "0 0 1 0 1 0\n")
         self.puts.clear()
         self.sender.change({"id": "1", "channel": "swapped"})  # it has its own stream: nothing to interrupt
-        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), ([], "0 0 1 1 0\n"))
+        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), ([], "0 0 0 1 1 0\n"))
         self.sender.change({"id": "1", "channel": "both"})
         self.assertFalse((sender.SOUND_DIR / "1").exists())
         self.sender.change({"id": "1", "channel": "../x"})
         self.assertEqual(self.sender.channels, {})
+
+    def test_a_speaker_may_have_a_part_in_films(self):
+        again = [("1", {"selected": False}), ("1", {"selected": True})]
+        self.sender.change({"id": "1", "film": "front"})
+        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), (again, "0 1 1 0 0 1\n"))
+        self.puts.clear()
+        self.sender.change({"id": "1", "film": "back_swapped"})  # at once
+        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), ([], "0 3 1 0 0 1\n"))
+        self.assertEqual(([s["film"] for s in self.sender.speakers()], sender.Sender(self.path).films), (["back_swapped", "stereo"], {"1": "back_swapped"}))
+        self.assertRaises(ValueError, self.sender.change, {"id": "1", "film": "../x", "level": 0})
+        self.sender.change({"id": "1", "film": "stereo"})
+        self.assertFalse((sender.SOUND_DIR / "1").exists())
 
     def test_levels_and_equalizer_wait_for_the_switch(self):
         files = lambda: sorted(p.name for p in sender.SOUND_DIR.iterdir())
@@ -370,13 +383,13 @@ class SenderTest(unittest.TestCase):
         self.sender.post("/api/sound", {"on": True})
         self.assertEqual(files(), ["1", "2"])
         self.assertEqual([p[0] for p in self.puts], ["1", "1", "2", "2"])  # both connect again, only now
-        self.assertEqual((sender.SOUND_DIR / "2").read_text(), "0 1 0 0 1\n")
-        self.assertAlmostEqual(float((sender.SOUND_DIR / "1").read_text().split()[1]), 0.501, 3)
+        self.assertEqual((sender.SOUND_DIR / "2").read_text(), "0 0 1 0 0 1\n")
+        self.assertAlmostEqual(float((sender.SOUND_DIR / "1").read_text().split()[2]), 0.501, 3)
         self.puts.clear()
         self.sender.post("/api/sound", {"eq": [6, 0, 0, 0, 0]})
         rows = [(sender.SOUND_DIR / i).read_text().splitlines() for i in "12"]
         self.assertEqual(([len(r) for r in rows], self.puts), ([2, 2], []))
-        left = [float(r[0].split()[1]) for r in rows]
+        left = [float(r[0].split()[2]) for r in rows]
         self.assertAlmostEqual(left[0] / left[1], 0.501, 3)  # what avoids clipping keeps the balance
         self.assertLess(left[1], 0.52)
         for bad in ({"eq": [99, 0, 0, 0, 0]}, {"eq": [1]}):

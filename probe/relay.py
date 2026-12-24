@@ -17,8 +17,10 @@ import threading
 import time
 import zlib
 from array import array
+from collections import deque
 
 import resume
+import ring
 
 RATE = 44100
 FRAME = 4  # bytes: 16 bits, 2 channels
@@ -31,6 +33,7 @@ MAX_BLOCK = 1 << 20
 
 RECORD = struct.Struct("=4sIq")  # magic, length, time (0 for a control record)
 AUDIO, CONTROL = b"ARTR", b"ARTC"
+FILM = b"ARTF"  # what to play instead of the audio with the same time, see ring.py
 RELAY_PORT = 8092
 
 
@@ -133,20 +136,25 @@ class Chunker:
         return chunk
 
 
-def stretch(audio, longer):
-    """One frame more, or less, where the sound changes the least: it can't be heard."""
+def calmest(audio):
+    """The frame where the sound changes the least."""
     samples = array("h", audio)
     step = [abs(samples[i + 2] - samples[i]) + abs(samples[i + 3] - samples[i + 1]) for i in range(0, len(samples) - 2, 2)]
-    at = 2 * step.index(min(step)) + 2 if step else 0
-    if longer:
-        samples[at:at] = samples[at : at + 2]
-    else:
-        del samples[at : at + 2]
-    return samples.tobytes()
+    return step.index(min(step)) + 1 if step else 0
+
+
+def stretch(audio, longer, at=None, frame=FRAME):
+    """One frame more, or less, where it can't be heard."""
+    at = (calmest(audio) if at is None else at) * frame
+    return audio[: at + frame] + audio[at:] if longer else audio[:at] + audio[at + frame :]
 
 
 def audio_record(play_time, audio):
     return RECORD.pack(AUDIO, len(audio), play_time) + audio
+
+
+def film_record(play_time, sound):
+    return RECORD.pack(FILM, len(sound), play_time) + sound
 
 
 def control_record(**values):
@@ -346,6 +354,7 @@ class Receiver:
     PAUSE_SECONDS = 1800
     BACK_SECONDS = 3  # an iPhone may connect again just before it closes its old connection
     STUCK_SECONDS = 2  # rest after OwnTone stopped reading, while it is restarted
+    FILM_MARGIN = RATE // 50  # frames: how soon OwnTone looks for the film, to go back to the stereo without a click
     STOP_SECONDS = 8  # an app that jumps in a film closes its stream and opens a new one
 
     def __init__(self, pipe, buffer_ms, on_control, log, on_stuck=lambda: None):
@@ -370,6 +379,12 @@ class Receiver:
         self.cut_at = -self.CUT_SECONDS
         self.written = self.late = 0
         self.lead_ms = None
+        self.ring = None  # see ring.py
+        # where the last audio went: its own time, its frames, those left out at its start, the frame doubled or left out
+        # (see stretch), the place in the ring of the first one written
+        self.pieces = deque(maxlen=40)
+        self.film_frames = self.film_late = 0
+        self.film_lead_ms = None
 
     def start(self):
         for path in (self.pipe, self.pipe + ".metadata"):
@@ -403,7 +418,7 @@ class Receiver:
     def serve(self, stream):
         while len(header := stream.read(RECORD.size)) == RECORD.size:
             magic, length, play_time = RECORD.unpack(header)
-            if magic not in (AUDIO, CONTROL) or length > MAX_BLOCK:
+            if magic not in (AUDIO, CONTROL, FILM) or length > MAX_BLOCK:
                 raise ValueError("not a relay stream")
             body = stream.read(length)
             if len(body) < length:
@@ -411,6 +426,8 @@ class Receiver:
             if magic == AUDIO:
                 if not self.dropping:
                     self.audio(play_time, body)
+            elif magic == FILM:
+                self.film(play_time, body)
             else:
                 values = json.loads(body)
                 self.come_and_go(values)
@@ -440,24 +457,54 @@ class Receiver:
         with self.lock:
             self.audio_at = time.monotonic()
             self.idle_at = self.audio_at + self.PAUSE_SECONDS
+            source, frames, skip, change = play_time, len(body) // FRAME, 0, None
             if self.head:
                 gap = play_time - self.head
                 if self.silent or abs(gap) > self.TOLERANCE_NS:
                     self.drift = 0
                     self.silence(play_time)
                     if gap < 0:  # after a jump, over what was already sent
-                        body = body[-gap * RATE // 1_000_000_000 * FRAME :]
+                        skip = -gap * RATE // 1_000_000_000
+                        body = body[skip * FRAME :]
                 else:
                     self.drift += (gap - self.drift) // 20
                     if abs(self.drift) > self.DRIFT_NS:
-                        body = stretch(body, self.drift > 0)
+                        change = calmest(body), self.drift > 0
+                        body = stretch(body, change[1], change[0])
                         self.drift -= 1_000_000_000 // RATE * (1 if self.drift > 0 else -1)
                 play_time = self.head or play_time
             if body:
                 self.write(play_time, body)
                 self.silent = False
+                if self.ring:
+                    self.pieces.append((source, frames, skip, change, ring.place(play_time - self.buffer_ns)))
                 if body.strip(b"\0"):  # a source that pauses may go on with silence: nothing to cut
                     self.sound_until = self.head or 0
+
+    def film(self, play_time, sound):
+        """What a film's speakers play instead of the audio that had this time: at the same place, with the same changes."""
+        if not self.ring:
+            return
+        with self.lock:
+            now, count = ring.place(time.monotonic_ns()), len(sound) // ring.FRAME
+            # the audio of a pause may have been cut in other chunks: else it is the last one with this time
+            same = [piece for piece in self.pieces if piece[0] == play_time]
+            for source, frames, skip, change, place in same[-1:] or self.pieces:
+                shift = round((play_time - source) * RATE / 1_000_000_000)  # of the film on this piece
+                first, end = max(skip, shift), min(frames, shift + count)
+                if first >= end:
+                    continue
+                part, at = sound[(first - shift) * ring.FRAME : (end - shift) * ring.FRAME], place + first - skip
+                if change and change[0] < first - skip:
+                    at += 1 if change[1] else -1
+                elif change and change[0] < end - skip:
+                    part = stretch(part, change[1], change[0] - (first - skip), ring.FRAME)
+                self.film_lead_ms = (at - now) * 1000 // RATE
+                if at < now + self.FILM_MARGIN:
+                    self.film_late += end - first
+                else:
+                    self.film_frames += end - first
+                    self.ring.write(at, part)
 
     def cut(self):
         """Until when what we wrote must not be heard, in OwnTone's time. None if it is silence."""

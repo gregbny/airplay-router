@@ -19,6 +19,7 @@ from pathlib import Path
 import app
 import calibration
 import relay
+import ring
 import sound
 
 OWNTONE = "http://127.0.0.1:3689"
@@ -27,6 +28,8 @@ PIPE_DIR = Path("/run/relay")
 BUFFERED_DIR = Path("/run/buffered")
 # Likewise for each speaker whose sound is changed: channels, level, equalizer. See sound.py
 SOUND_DIR = Path("/run/sound")
+# The sound of a film, for the speakers that have a part in it. See ring.py
+FILM_FILE = Path("/run/film")
 # Where OwnTone sends the speakers' buttons
 COMMANDS = "/run/relay-commands.sock"
 # What each speaker plays instead of the relay's silence, see patches/ and calibration.py
@@ -58,6 +61,7 @@ class Sender:
         self.fixed = set()  # speakers whose volume something else drives, e.g. wiim-volsync
         self.buffered = set()  # speakers that can be silenced at once, see patches/
         self.channels = {}  # id: one of sound.CHANNELS, for speakers that don't get stereo
+        self.films = {}  # id: one of sound.FILMS, for speakers that don't play the stereo during a film
         self.sound = False  # the levels and equalizers are applied
         self.eq = sound.FLAT  # for all the speakers
         self.levels = {}  # id: dB
@@ -82,6 +86,7 @@ class Sender:
             self.fixed = {str(i) for i in saved["fixed"]}
             self.buffered = {str(i) for i in saved.get("buffered", []) if str(i).isdigit()}
             self.channels = {i: c for i, c in dict(saved.get("channels", {})).items() if i.isdigit() and c in sound.CHANNELS}
+            self.films = {i: f for i, f in dict(saved.get("films", {})).items() if i.isdigit() and f in sound.FILMS}
             self.sound = saved.get("sound") is True
             self.eq = sound.gains(saved.get("eq", sound.FLAT))
             self.levels = {i: self.level(v) for i, v in saved.get("levels", {}).items() if i.isdigit()}
@@ -95,6 +100,10 @@ class Sender:
         BUFFERED_DIR.mkdir(parents=True, exist_ok=True)
         for speaker in self.buffered:
             (BUFFERED_DIR / speaker).touch()
+        try:
+            self.receiver.ring = ring.Ring(FILM_FILE)
+        except OSError as error:
+            self.add_log("sender", f"no films, {FILM_FILE} can't be made: {error}")
         SOUND_DIR.mkdir(parents=True, exist_ok=True)
         self.write_sound()
         CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
@@ -158,7 +167,7 @@ class Sender:
         speakers = [
             {"id": o["id"], "name": o["name"], "type": o["type"], "selected": o["selected"],
              "volume": o["volume"], "offset_ms": self.offsets.get(o["id"], 0), "follow": o["id"] not in self.fixed,
-             "channel": self.channels.get(o["id"], "both"), "level": self.levels.get(o["id"], 0),
+             "channel": self.channels.get(o["id"], "both"), "film": self.films.get(o["id"], "stereo"), "level": self.levels.get(o["id"], 0),
              "eq": self.eqs.get(o["id"], sound.FLAT), "buffered": o["id"] in self.buffered,
              "refused": o["id"] in self.buffered and not (BUFFERED_DIR / o["id"]).exists()}
             for o in outputs
@@ -185,9 +194,10 @@ class Sender:
         """Returns the speakers that must connect again: those that got the sound as it came. The
         others follow at once. When it is on every speaker has its file, so nothing reconnects later."""
         with self.lock:
-            special = set(self.channels) | set(self.offsets)
+            special = set(self.channels) | set(self.offsets) | set(self.films)
             everyone = self.seen | special | set(self.levels) | set(self.eqs)
-            wanted = {i: {"delay": self.offsets.get(i, 0), "channel": self.channels.get(i, "both"), "level": self.levels.get(i, 0) if self.sound else 0,
+            wanted = {i: {"delay": self.offsets.get(i, 0), "channel": self.channels.get(i, "both"), "film": self.films.get(i, "stereo"),
+                          "level": self.levels.get(i, 0) if self.sound else 0,
                           "eq": self.eqs.get(i, sound.FLAT) if self.sound else sound.FLAT}
                       for i in (everyone if self.sound else special)}
             files, new = sound.plan(wanted, self.eq if self.sound else sound.FLAT), set()
@@ -232,7 +242,7 @@ class Sender:
         if values.get("action") == "delete":
             self.profiles.pop(name, None)
         elif values.get("action") == "save":
-            keys = ("selected", "follow", "buffered", "channel", "level", "eq", "offset_ms")
+            keys = ("selected", "follow", "buffered", "channel", "film", "level", "eq", "offset_ms")
             speakers = self.speakers()
             if not speakers:
                 raise ValueError("no speaker yet")
@@ -434,12 +444,15 @@ class Sender:
                 (BUFFERED_DIR / speaker).unlink(missing_ok=True)
             self.save()
             reconnect = True
-        if values.get("channel") in sound.CHANNELS or {"level", "eq", "offset_ms"} & set(values):
+        if values.get("channel") in sound.CHANNELS or values.get("film") in sound.FILMS or {"level", "eq", "offset_ms"} & set(values):
             level = self.level(values["level"]) if "level" in values else self.levels.get(speaker, 0)
             eq = sound.gains(values["eq"]) if "eq" in values else self.eqs.get(speaker, sound.FLAT)
             channel = values.get("channel", self.channels.get(speaker, "both"))
+            film = values.get("film", self.films.get(speaker, "stereo"))
+            if channel not in sound.CHANNELS or film not in sound.FILMS:
+                raise ValueError("channel")
             with self.lock:
-                for settings, value, neutral in ((self.levels, level, 0), (self.eqs, eq, sound.FLAT), (self.channels, channel, "both"),
+                for settings, value, neutral in ((self.levels, level, 0), (self.eqs, eq, sound.FLAT), (self.channels, channel, "both"), (self.films, film, "stereo"),
                                                  (self.offsets, offset, 0)):
                     settings.pop(speaker, None)
                     if value != neutral:
@@ -464,13 +477,13 @@ class Sender:
     def save(self):
         with self.lock:
             self.file.write_text(json.dumps({"fixed": sorted(self.fixed), "buffered": sorted(self.buffered),
-                                             "channels": self.channels, "sound": self.sound, "eq": self.eq,
+                                             "channels": self.channels, "films": self.films, "sound": self.sound, "eq": self.eq,
                                              "levels": self.levels, "eqs": self.eqs, "offsets": self.offsets, "profiles": self.profiles}))
 
     def state(self):
         r = self.receiver
         return {"version": app.VERSION, "speakers": self.speakers(), "playing": r.fd is not None,
-                "lead_ms": r.lead_ms, "written": r.written, "late": r.late, "volume": self.volume,
+                "lead_ms": r.lead_ms, "written": r.written, "late": r.late, "film": {"seconds": round(r.film_frames / relay.RATE, 1), "late": round(r.film_late / relay.RATE, 1), "lead_ms": r.film_lead_ms}, "volume": self.volume,
                 "sound": self.sound, "eq": self.eq, "profiles": sorted(self.profiles),
                 "receiver": self.receiver.peer, "calibration": self.calibration, "now_ns": time.monotonic_ns(),
                 "log": list(self.log)[-60:]}

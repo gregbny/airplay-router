@@ -1,7 +1,8 @@
-"""Listens to what AirPlay brings and recognises the film Plex says is playing. Changes no sound.
+"""Listens to what AirPlay brings and recognises the film Plex says is playing. If that is wanted, gives what the speakers
+play instead: see stage.py.
 
 A program of its own, started by ear.py: if it is slow or fails, the sound doesn't know. It takes the
-relay's audio records on its input and writes one JSON object per line on its output.
+relay's records on its input and writes one JSON object per line on its output, the sound on another one.
 """
 
 import json
@@ -16,13 +17,14 @@ import urllib.request
 import numpy as np
 
 import relay
+from stage import Stage, samples
 from surround import LOW, QUIET, RATE, Film, Follower, low_rate
 
 NS = 1_000_000_000
 POLL_SECONDS = 3
 MAX_TRACKS = 6
 WINDOWS = ((20, 40), (90, 120))  # seconds before and after where Plex says the film is
-IN_TIME_NS = 600_000_000  # what the speakers need before the play time
+IN_TIME_NS = 1_050_000_000  # when the sender's container gives a sound to OwnTone, before the play time
 
 
 class Plex:
@@ -83,6 +85,8 @@ class Watched:
         self.window, self.size = None, 0
         self.heard = self.matched = self.in_time = 0  # frames that are not silence
         self.first = self.plex_off = None
+        self.stage, self.replaced = Stage(), 0
+        self.unknown = 40  # seconds of sound without finding it, before telling
         self.errors, self.energy = np.zeros(2), np.zeros(6)
         self.reading = 0.0  # seconds spent on the last read of the file
 
@@ -100,12 +104,16 @@ class Watched:
         self.reading = time.monotonic() - begin
         self.follower.due = 0
 
-    def push(self, stereo, start, session):
+    def push(self, stereo, start, session, replace=False):
+        """What it says, and what the speakers play instead of this chunk, or None."""
         follower = self.follower
         if follower.next is None and np.sqrt(np.mean(stereo**2)) > QUIET:
             self.look(position(session, start))
         said = len(follower.log)
         six, share = follower.push(stereo)
+        out = self.stage.push(stereo, six, share, follower.gain or 1) if replace else None
+        if out is not None:
+            self.replaced += len(out)
         if np.sqrt(np.mean(stereo**2)) > QUIET:
             self.heard += len(stereo)
             if share.min() == 1:
@@ -115,9 +123,20 @@ class Watched:
                 self.energy += np.sum(six**2, axis=0)
         if len(follower.log) > said and follower.log[-1][1] != "lost":
             self.plex_off = position(session, start + len(stereo) * NS // RATE) - follower.next / RATE
+            self.unknown = 40
             if self.first is None:
                 self.first = self.heard / RATE
-        return follower.log[said:]
+        return follower.log[said:], out
+
+    def lost(self):
+        """Now and then, while it isn't found: what was tried."""
+        if self.follower.next is not None or self.follower.audible < self.unknown * RATE:
+            return None
+        self.unknown = 2 * self.unknown if self.unknown < 600 else 600 + self.unknown
+        likeness, error = self.follower.best
+        window = "nothing" if not self.window else f"{self.window[0]:.0f} to {self.window[1]:.0f} s"
+        size = [round(len(f.low) / LOW) for f in self.films]
+        return f"not found after {self.follower.audible / RATE:.0f} s: read {window} ({size} s), best likeness {likeness:.2f}, difference {error:.2f}"
 
     def numbers(self):
         level = 10 * np.log10(self.energy / max(1, self.matched) + 1e-12)
@@ -130,6 +149,7 @@ class Watched:
             "slips": self.follower.slips, "plex_off": self.plex_off and round(self.plex_off, 1), "reading": round(self.reading, 1),
             "error": round(float(self.errors[0] / self.errors[1]), 4) if self.errors[1] else None,
             "gain": round(float(self.follower.mix.gain), 2), "levels": [round(float(x)) for x in level] if self.matched else None,
+            "best": [round(x, 2) for x in self.follower.best], "replaced": round(self.replaced / RATE),
         }
 
     def close(self):
@@ -138,8 +158,10 @@ class Watched:
 
 
 class Listener:
-    def __init__(self, plex, say):
+    def __init__(self, plex, say, play=lambda start, sound: None):
         self.plex, self.say = plex, say
+        self.play = play  # the sound of the film
+        self.replace, self.evening, self.bass = False, False, 0.0
         self.sessions = []
         self.trouble = None
         self.watched = None
@@ -210,11 +232,21 @@ class Listener:
         elif jumped:
             self.watched.follower.restart()
         w = self.watched
-        for _, what, track, at, more in w.push(stereo, start, session):
+        w.stage.evening, w.stage.bass = self.evening, self.bass
+        said, out = w.push(stereo, start, session, self.replace)
+        if out is not None:
+            self.play(start, samples(out))
+        if lost := w.lost():
+            self.say(log=f"film {w.number}: {lost}")
+        for _, what, track, at, more in said:
             self.say(log=f"film {w.number}: {what} at {at:.1f} s, track {track}, after {w.heard / RATE:.1f} s of sound"
                      + (f", difference {more['error']:.4f}, Plex {w.plex_off:+.1f} s off" if more else ""))
             self.told = 0
         self.tell()
+
+    def set(self, values):
+        self.replace, self.evening = values.get("replace") is True, values.get("evening") is True
+        self.bass = float(values.get("bass") or 0)
 
     def tell(self):
         if time.monotonic() - self.told > 5:
@@ -230,12 +262,23 @@ def main():
         with lock:
             print(json.dumps(values), file=output, flush=True)
 
-    listener = Listener(Plex(os.environ["PLEX_URL"], os.environ.get("PLEX_TOKEN", "")), say)
+    films = open(int(os.environ["FILM_FD"]), "wb") if "FILM_FD" in os.environ else None
+
+    def play(start, sound):
+        if films:
+            films.write(relay.film_record(start, sound))
+            films.flush()
+
+    listener = Listener(Plex(os.environ["PLEX_URL"], os.environ.get("PLEX_TOKEN", "")), say, play)
     threading.Thread(target=listener.poll, daemon=True).start()
     source = sys.stdin.buffer
     while len(head := source.read(relay.RECORD.size)) == relay.RECORD.size:
-        _, length, start = relay.RECORD.unpack(head)
-        listener.hear(start, source.read(length))
+        kind, length, start = relay.RECORD.unpack(head)
+        body = source.read(length)
+        if kind == relay.CONTROL:
+            listener.set(json.loads(body))
+        else:
+            listener.hear(start, body)
 
 
 if __name__ == "__main__":

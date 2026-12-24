@@ -10,6 +10,7 @@ which 5.1 goes with it, if any.
 import os
 import subprocess
 import tempfile
+import threading
 
 import numpy as np
 
@@ -48,46 +49,88 @@ def low_rate(path, tracks, start, stop):
 class Film:
     """One sound track of a file: at a low rate where to search, and at the full rate where we are."""
 
-    AHEAD = 20 * RATE
+    AHEAD, BEHIND, SKIP = 15 * RATE, 10 * RATE, 30 * RATE
 
     def __init__(self, path, track=0):
         self.path, self.track = str(path), track
         self.low, self.low_first = np.zeros(0, np.float32), 0  # in low rate frames
-        self.process, self.first, self.sound, self.ended = None, 0, np.zeros((0, CHANNELS), np.float32), None
+        self.ready = threading.Condition()
+        self.process, self.run = None, 0
+        self.first = self.end = self.at = 0
+        self.blocks = []  # the sound from `first` to `end`
+        self.over = True
 
     def read(self, start, count):
-        """Frames of 5.1. Silence before the beginning and after the end."""
-        if not self.process or start < self.first or start > self.first + len(self.sound) + 30 * RATE:
-            self.open(max(0, start - 2 * RATE))
-        while start + count > (end := self.first + len(self.sound)):
-            data = self.process.stdout.read(RATE * CHANNELS * 4)
-            if not data:
-                if self.ended is not None and end - self.ended < RATE:
-                    break  # the end of the film
-                self.ended = end  # or the server closed the connection, during a long pause
-                self.open(end)
-                continue
-            self.sound = np.concatenate((self.sound, np.frombuffer(data, np.float32).reshape(-1, CHANNELS)))
-        if len(self.sound) > 3 * self.AHEAD:
-            gone = min(len(self.sound) - 2 * self.AHEAD, max(0, start - self.first - self.AHEAD))
-            self.first, self.sound = self.first + gone, self.sound[gone:]
-        at = start - self.first
-        part = self.sound[max(0, at) : max(0, at + count)]
-        before = min(count, max(0, -at))
-        return np.pad(part, ((before, count - before - len(part)), (0, 0)))
+        """Frames of 5.1. Silence before the beginning and after the end. What follows is decoded in advance."""
+        with self.ready:
+            self.at = start
+            if not self.process or max(0, start) < self.first or start > self.end + self.SKIP:
+                self.open(max(0, start - 2 * RATE))
+            self.ready.notify_all()
+            self.ready.wait_for(lambda: self.over or self.end >= start + count)
+            part, at = [], self.first
+            for block in self.blocks:
+                part.append(block[max(0, start - at) : max(0, start + count - at)])
+                at += len(block)
+            part = np.concatenate([np.zeros((0, CHANNELS), np.float32), *part])
+            before = min(count, max(0, -start))
+            return np.pad(part, ((before, count - before - len(part)), (0, 0)))
 
     def open(self, start):
-        self.close()
-        self.process = ffmpeg(self.path, start / RATE, "-map", f"0:a:{self.track}", "-ac", str(CHANNELS), "-ar", str(RATE),
-                              "-f", "f32le", "-", stdout=subprocess.PIPE)
-        self.first, self.sound = start, self.sound[:0]
+        """Needs the lock."""
+        self.stop()
+        self.first = self.end = start
+        self.blocks, self.over = [], False
+        self.process = self.decode(start)
+        threading.Thread(target=self.fill, args=(self.process, self.run), daemon=True).start()
 
-    def close(self):
+    def decode(self, start):
+        return ffmpeg(self.path, start / RATE, "-map", f"0:a:{self.track}", "-ac", str(CHANNELS), "-ar", str(RATE),
+                      "-f", "f32le", "-", stdout=subprocess.PIPE)
+
+    def fill(self, process, run):
+        ended = None
+        while True:
+            data = process.stdout.read(RATE * CHANNELS * 4)
+            data = data[: len(data) // (CHANNELS * 4) * CHANNELS * 4]
+            if not data:
+                process.stdout.close()
+                process.wait()
+            with self.ready:
+                if self.run != run:
+                    break
+                if data:
+                    self.blocks.append(np.frombuffer(data, np.float32).reshape(-1, CHANNELS))
+                    self.end += len(self.blocks[-1])
+                    while len(self.blocks) > 1 and self.first + len(self.blocks[0]) < self.at - self.BEHIND:
+                        self.first += len(self.blocks.pop(0))
+                elif ended is not None and self.end - ended < RATE:
+                    self.over = True  # the end of the film
+                    self.ready.notify_all()
+                    return
+                else:  # or the server closed the connection, during a long pause
+                    ended = self.end
+                    process = self.process = self.decode(self.end)
+                self.ready.notify_all()
+                self.ready.wait_for(lambda: self.run != run or self.end < self.at + self.AHEAD)
+                if self.run != run:
+                    break
+        if not process.stdout.closed:
+            process.stdout.close()
+        process.wait()
+
+    def stop(self):
+        self.run += 1
         if self.process:
             self.process.kill()
-            self.process.stdout.close()
-            self.process.wait()
             self.process = None
+
+    def close(self):
+        with self.ready:
+            self.stop()
+            self.blocks, self.over = [], True
+            self.first = self.end = 0
+            self.ready.notify_all()
 
 
 def fewer(x, step):
@@ -182,13 +225,14 @@ class Follower:
         self.log = []
         self.checks = self.slips = 0
         self.received = 0
+        self.best = 0.0, 1.0  # of the last search: the likeness, the share of the energy that differs
 
     def restart(self):
         """The source jumped: what comes next has nothing to do with what came before."""
         if self.next is not None:
             self.near = self.next / RATE
         self.next, self.playing, self.mix = None, False, Mix()
-        self.waited = 0
+        self.gain = None  # of the last chunk
         self.errors, self.audible, self.due, self.bad = [], 0, SEARCH[0], 0
         self.recent = self.recent[:0]
 
@@ -213,7 +257,8 @@ class Follower:
         if old is not None and self.playing and good:  # from the old place to the new one, unheard
             ramp = np.minimum(1, np.arange(len(six), dtype=np.float32) / FADE)[:, None]
             six = old * (1 - ramp) + six * ramp
-        gain = self.mix.gain
+        before, self.gain = self.mix.gain if self.gain is None else self.gain, self.mix.gain
+        gain = np.linspace(before, self.gain, len(six), dtype=np.float32)[:, None]
         if not good and self.bad >= 10:  # chunks of 100 ms
             self.say("lost")
             recent = self.recent[-self.bad * len(stereo) :]
@@ -270,10 +315,8 @@ class Follower:
         return bool(good)
 
     def search(self):
-        if self.near is not None and self.audible >= RATE and self.waited < 5:
-            self.waited += 1
-            if self.resume():
-                return True
+        if self.near is not None and 0.3 * RATE <= self.audible < 1.6 * RATE and self.resume():
+            return True
         if self.audible < self.due * RATE:
             return False
         self.due = next((s for s in SEARCH if s > self.due), self.due + 5)
@@ -282,8 +325,11 @@ class Follower:
         for film in self.films:
             found += [(likeness, frame, film) for likeness, frame in candidates(film, heard)]
         found.sort(key=lambda f: -f[0])
-        found = [(*self.measure(film, heard, frame), film) for likeness, frame, film in found[:8] if likeness > found[0][0] - 0.2]
-        found.sort(key=lambda f: f[0])
+        found = [(*self.measure(film, heard, frame), film, likeness) for likeness, frame, film in found[:8] if likeness > found[0][0] - 0.2]
+        self.best = found[0][-1] if found else 0.0, 1.0
+        found = [f[:-1] for f in sorted(found, key=lambda f: f[0])]
+        if found:
+            self.best = self.best[0], found[0][0]
         if not found or found[0][0] > SAME:
             return False
         error, frame, mix, film = found[0]
@@ -299,14 +345,16 @@ class Follower:
         return True
 
     def resume(self):
-        """The usual case after a pause: the same track, about where it stopped."""
+        """The usual case after a pause: the same track, about where it stopped. Less than a second of sound must
+        be nearer, and look more alike."""
         heard = self.recent[-RATE:]
         about = int(self.near * RATE) + len(self.recent) - len(heard)
         for film in [self.film] if self.film else self.films:
-            frame, likeness = refine(film, heard, about, 3 * RATE)
-            if likeness > 0.8:
+            short = len(heard) < RATE
+            frame, likeness = refine(film, heard, about, RATE // 2 if short else 3 * RATE)
+            if likeness > (0.9 if short else 0.8):
                 error, frame, mix = self.measure(film, heard, frame)
-                if error < SAME / 2:
+                if error < SAME / (4 if short else 2):
                     self.film, self.mix, self.next, self.fresh = film, mix, frame + len(heard), True
                     self.errors, self.bad = [], 0
                     self.say("resumed", error=error)
@@ -323,10 +371,10 @@ class Follower:
         for at in range(0, len(heard), RATE):
             mix.learn(six[at : at + RATE], heard[at : at + RATE], 1)
         # each second counts the same: a loud one must not hide the others
-        shares = []
-        for at in range(0, len(heard) - RATE + 1, RATE):
-            error, energy = mix.differs(six[at : at + RATE], heard[at : at + RATE])
-            if energy > RATE / FINE * 2 * QUIET**2:
+        shares, second = [], min(RATE, len(heard))
+        for at in range(0, len(heard) - second + 1, second):
+            error, energy = mix.differs(six[at : at + second], heard[at : at + second])
+            if energy > second / FINE * 2 * QUIET**2:
                 shares.append(error / energy)
         return (float(np.mean(shares)) if shares else 1.0), frame, mix
 
