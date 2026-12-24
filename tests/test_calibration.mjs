@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { compare, correction, equalizers, levels, listen, moves, stability, timbre } from "../probe/calibration.mjs";
+import { compare, correction, equalizers, levels, listen, moves, phases, stability, timbre } from "../probe/calibration.mjs";
 
 const python = code => execFileSync("python3", ["-c", `import json, sys; sys.path.insert(0, sys.argv[1]); import calibration as c; ${code}`,
   fileURLToPath(new URL("../probe", import.meta.url))], { maxBuffer: 1 << 26 });
@@ -149,14 +149,14 @@ test("how far the speakers move between recordings, even where an echo hides whe
 });
 
 test("how they sound: the equalizer undoes what makes a speaker different, whatever its level and its delay", () => {
-  const plan = JSON.parse(python("print(json.dumps(c.plan(3, True)))")), rate = 44100, room = [[7, 0.4], [13, -0.3], [31, 0.25], [58, -0.15]];
+  const plan = JSON.parse(python("print(json.dumps(c.plan(3, 'timbre')))")), rate = 44100, room = [[7, 0.4], [13, -0.3], [31, 0.25], [58, -0.15]];
   const filtered = (x, eq) => JSON.parse(python(`print(json.dumps(c.sound.filters(${JSON.stringify(eq)})))`)).reduce((y, [b0, b1, b2, a1, a2]) => {
     let p = 0, q = 0;
     return y.map(v => { const w = b0 * v + p; p = b1 * v - a1 * w + q; q = b2 * v - a2 * w; return w; });
   }, x);
   const given = [[0, 6, 0, 3, 0], [-12, 0, -4, 0, 4], [0, 0, 0, 0, 0]], out = new Float32Array(Math.round(40.5 * rate));
   given.forEach((eq, k) => {
-    const bytes = python(`sys.stdout.buffer.write(c.track(${k}, 3, True))`);
+    const bytes = python(`sys.stdout.buffer.write(c.track(${k}, 3, 'timbre'))`);
     const y = filtered(Float64Array.from({ length: bytes.length / 4 }, (_, i) => bytes.readInt16LE(i * 4) / 32768), eq);
     for (const [ms, gain] of [[0, 1], ...room]) {
       const at = Math.round((0.7 + (4 * k + ms) / 1000) * rate);
@@ -174,4 +174,43 @@ test("how they sound: the equalizer undoes what makes a speaker different, whate
   const [same] = equalizers([[heard[2], heard[2]]], 1, plan.tone);
   assert.deepEqual(same.eq, [0, 0, 0, 0, 0]);
   assert.deepEqual(equalizers([[null, heard[2]]], 1, plan.tone)[0], null);
+});
+
+test("the phase of a subwoofer", () => {
+  const plan = JSON.parse(python("print(json.dumps(c.plan(1, 'bass')))")), rate = 44100, bytes = python("sys.stdout.buffer.write(c.track(0, 1, 'bass'))");
+  const played = Float64Array.from({ length: bytes.length / 4 }, (_, i) => bytes.readInt16LE(i * 4) / 32768);
+  // Filters of the 2nd order at f: low, high, or all but turned (a quarter at f for each half of an allpass)
+  const filter = (x, kind, f) => {
+    const w = 2 * Math.PI * f / rate, c = Math.cos(w), alpha = Math.sin(w) / Math.SQRT2, a0 = 1 + alpha;
+    const b = { low: [(1 - c) / 2, 1 - c, (1 - c) / 2], high: [(1 + c) / 2, -1 - c, (1 + c) / 2] }[kind], out = new Float64Array(x.length);
+    for (let i = 0; i < x.length; i++) out[i] = (b[0] * x[i] + b[1] * (x[i - 1] || 0) + b[2] * (x[i - 2] || 0) + 2 * c * (out[i - 1] || 0) - (1 - alpha) * (out[i - 2] || 0)) / a0;
+    return out;
+  };
+  const quarter = (x, f) => {  // a turn of 90 degrees at f, nothing else
+    const k = Math.tan(Math.PI * f / rate), a = (k - 1) / (k + 1), out = new Float64Array(x.length);
+    for (let i = 0; i < x.length; i++) out[i] = a * x[i] + (x[i - 1] || 0) - a * (out[i - 1] || 0);
+    return out;
+  };
+  const twice = (x, kind, f) => filter(filter(x, kind, f), kind, f);  // 24 dB per octave: in step when nothing turns them
+  const main = twice(played, "high", 80), low = twice(played, "low", 80);
+  const hear = (turn, { late = 0, noise = 0, db = 0 } = {}) => {
+    const sub = turn % 180 ? quarter(low, 80) : low, sign = turn >= 180 ? -1 : 1, began = Math.round(0.9 * rate), out = new Float32Array(played.length + 2 * rate);
+    for (let i = 0; i < out.length; i++) {
+      const at = i - began, x = (main[at] || 0) + sign * 10 ** (db / 20) * (sub[at - late] || 0);
+      out[i] = 0.3 * x + noise * gauss();
+    }
+    for (let i = out.length - 1; i > 900; i--) out[i] += 0.3 * out[i - 900];  // a wall
+    return timbre(out, rate, plan, listen(out, rate, plan))[0];
+  };
+  const turns = [0, 90, 180, 270], of = options => phases(turns.map(turn => hear(turn, options)), plan.tone.thirds);
+  const clean = of({ noise: 0.001 });
+  assert.equal(turns[clean.best], 0);
+  assert(clean.sure && clean.next > 1 && clean.from > 35 && clean.to < 160, JSON.stringify(clean));
+  assert.equal(turns[of({ late: Math.round(rate / 160), noise: 0.001 }).best], 180);  // half a turn late at 80 Hz
+  assert.equal(turns[of({ late: Math.round(rate / 160), noise: 0.01, db: 6 }).best], 180);  // louder than the speakers
+  const same = phases([hear(0, { noise: 0.002 }), hear(0, { noise: 0.002 })], plan.tone.thirds);
+  assert.equal(same.gains, null);  // the same setting twice
+  assert.equal(phases([hear(0, { noise: 0.5 }), hear(180, { noise: 0.5 })].map(m => m || plan.tone.thirds.map(() => null)), plan.tone.thirds).gains, null);
+  assert.equal(phases([clean].map(() => plan.tone.thirds.map(() => 0)), plan.tone.thirds).gains, null);
+  console.log(clean);
 });

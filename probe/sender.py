@@ -54,7 +54,7 @@ BUFFER_MS = 1000
 
 class Sender:
     FILES = {"/calibration": ("calibration.html", "text/html"), "/calibration.mjs": ("calibration.mjs", "text/javascript"),
-             "/microphone.py": ("microphone.py", "text/plain")}
+             "/sub": ("sub.html", "text/html"), "/microphone.py": ("microphone.py", "text/plain")}
 
     def __init__(self, data_dir):
         self.lock = threading.RLock()
@@ -266,13 +266,18 @@ class Sender:
             raise ValueError("profile")
         self.save()
 
-    def calibrate(self, volume, before=None, more=False, tone=False):
+    def calibrate(self, volume, before=None, more=False, tone=None, only=None):
         """Each chosen speaker plays its own sweeps, once: something else listens, see calibration.html.
         `before`: "pause" or "reconnect" first, to see whether they then start at the same time as before,
-        or "nothing". `more`: another one follows, the volume stays. `tone`: slow sweeps too, to compare how they sound."""
+        or "nothing". `more`: another one follows, the volume stays. `tone`: slow sweeps too, one of calibration.TONES.
+        `only`: the id of the one that plays, the others are silent."""
         with self.lock:
             chosen = [s for s in self.speakers() or [] if s["selected"]]
-            if not 2 <= len(chosen) <= len(calibration.LEGS):
+            if only:
+                chosen = [s for s in chosen if s["id"] == only]
+                if not chosen:
+                    raise ValueError("choose this speaker first")
+            elif not 2 <= len(chosen) <= len(calibration.LEGS):
                 raise ValueError(f"choose 2 to {len(calibration.LEGS)} speakers")
             if self.receiver.sound_until > time.monotonic_ns():
                 raise ValueError("stop the music first")
@@ -515,7 +520,8 @@ class Sender:
         elif path == "/api/calibration" and type(values.get("measured")) is str:  # for the report
             self.add_log("sender", "calibration: " + " ".join(values["measured"].split())[:4000])
         elif path == "/api/calibration" and type(values.get("volume")) is int and 0 < values["volume"] <= 60:
-            self.calibrate(values["volume"], values.get("before"), values.get("more") is True, values.get("tone") is True)
+            self.calibrate(values["volume"], values.get("before"), values.get("more") is True,
+                           values["tone"] if values.get("tone") in calibration.TONES else None, values.get("only"))
         else:
             return False
         return True

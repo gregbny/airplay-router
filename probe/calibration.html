@@ -35,12 +35,12 @@ button { font:inherit; padding:8px 14px; margin:6px 6px 0 0; border:1px solid va
     <p class="soft" id="balanceHelp" data-t="balanceHelp" hidden></p>
     <p id="status" role="status"></p>
   </section>
-  <section><p class="soft" data-t="limits"></p><p class="soft" data-t="wiim"></p><a href="/" data-t="back"></a></section>
+  <section><p class="soft" data-t="limits"></p><p class="soft" data-t="wiim"></p><p><a href="/sub" data-t="sub"></a></p><a href="/" data-t="back"></a></section>
 </main>
 <script type="module">
 import { compare, correction, equalizers, levels, listen, moves, stability, timbre } from "/calibration.mjs";
 const T = {
-  en: { title:"Calibration", back:"Speakers", start:"Play the test sounds and listen", stop:"Stop", apply:"Set these delays and listen again",
+  en: { title:"Calibration", sub:"Set a subwoofer", back:"Speakers", start:"Play the test sounds and listen", stop:"Stop", apply:"Set these delays and listen again",
     repeat:"Find out what makes the delay move", repeatHelp:"12 measures, about 5 minutes. 3 without touching anything: what the microphone is worth. 3 after a pause, 3 after a new connection: how far the speakers move. After each connection, one more: whether they correct themselves. Don't move the microphone meanwhile.",
     tone:"Compare how they sound", toneHelp:"40 seconds of slow sweeps, to bring the other speakers closer to the reference with their equalizer. Do it again with the microphone moved by 50 cm, twice or three times: the page keeps the average. Stop anything that hums meanwhile.",
     match:"Set these equalizers", matched:"The equalizers are set. They are on the speakers' page, where you can untick them to compare.", kept:"the setting that was saved but off is now 0, so that nothing else changes.",
@@ -61,7 +61,7 @@ const T = {
     echo:"Too much echo to tell when its sound arrives. Move the microphone, away from walls and tables.", failed:"The measure failed: nothing to set.",
     lost:"The reference was not heard: no comparison.", mute:"The microphone gives no sound. Is it allowed in System Settings, Privacy, Microphone?",
     "stop the music first":"Stop the music first.", "OwnTone isn't ready":"The sender isn't ready, try again." },
-  fr: { title:"Calibration", back:"Enceintes", start:"Jouer les sons de test et écouter", stop:"Arrêter", apply:"Régler ces délais et réécouter",
+  fr: { title:"Calibration", sub:"Régler un caisson de basses", back:"Enceintes", start:"Jouer les sons de test et écouter", stop:"Arrêter", apply:"Régler ces délais et réécouter",
     repeat:"Chercher ce qui fait bouger le délai", repeatHelp:"12 mesures, environ 5 minutes. 3 sans rien toucher : ce que vaut le micro. 3 après une pause, 3 après une nouvelle connexion : de combien les enceintes bougent. Après chaque connexion, une de plus : est-ce qu'elles se recalent toutes seules. Ne déplace pas le micro pendant ce temps.",
     tone:"Comparer le timbre", toneHelp:"40 secondes de sons lents, pour rapprocher les autres enceintes de la référence avec leur égaliseur. Refais-le deux ou trois fois en déplaçant le micro de 50 cm : la page garde la moyenne. Coupe ce qui ronfle pendant ce temps.",
     match:"Régler ces égaliseurs", matched:"Les égaliseurs sont réglés. Ils sont sur la page des enceintes, où tu peux les décocher pour comparer.", kept:"le réglage enregistré mais éteint passe à 0, pour ne rien changer d'autre.",
@@ -180,7 +180,7 @@ async function run(changes, count = 1, tone = false) {
     for (let n = 1; n <= count; n++) {
       const which = count > 1 ? `${t.round} ${n}/${count}, ${t[PHASES[n - 1]]}. ` : "";
       playing = true;
-      const state = await Promise.race([stopped, ask("/api/calibration", { volume:Math.round(Number($("volume").value)), more:n < count, ...(tone && { tone }), ...(n > 1 && { before:PHASES[n - 1] == "later" ? "nothing" : PHASES[n - 1] }) })]), c = state.calibration;
+      const state = await Promise.race([stopped, ask("/api/calibration", { volume:Math.round(Number($("volume").value)), more:n < count, ...(tone && { tone:"timbre" }), ...(n > 1 && { before:PHASES[n - 1] == "later" ? "nothing" : PHASES[n - 1] }) })]), c = state.calibration;
       if (heard.length && c.speakers.join() != speakers.map(s => s.id).join()) heard = [];
       speakers = c.speakers.map(id => state.speakers.find(s => s.id == id));
       if (!speakers.some(s => s.id == reference)) reference = speakers[0].id;

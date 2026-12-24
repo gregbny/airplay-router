@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AirPlay router: subwoofer</title>
+<style>
+:root { color-scheme: light dark; --bg:#f5f5f7; --card:#fff; --text:#1d1d1f; --soft:#6e6e73; --line:#d2d2d7; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111; --card:#1d1d1f; --text:#f5f5f7; --soft:#a1a1a6; --line:#3a3a3c; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system,system-ui,sans-serif; }
+main { max-width:760px; margin:auto; padding:20px 16px 60px; }
+h1 { font-size:22px; margin:0 0 4px; } p { margin:0 0 10px; } ol { margin:0 0 10px; padding-left:22px; } .soft { color:var(--soft); font-size:14px; }
+section { background:var(--card); border-radius:14px; padding:16px; margin-top:14px; } [hidden] { display:none !important; }
+label { display:flex; align-items:center; gap:10px; min-height:40px; } a { color:inherit; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; user-select:all; }
+input, select { font:inherit; padding:6px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:inherit; } input { width:90px; }
+button { font:inherit; padding:8px 14px; margin:6px 6px 0 0; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:inherit; }
+button.done { border-width:2px; } button:disabled { opacity:.45; } svg { width:100%; height:auto; display:block; margin-top:14px; } svg text { fill:var(--soft); font-size:12px; }
+#verdict { font-weight:600; font-size:17px; margin-top:14px; } #status { margin-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 data-t="title"></h1>
+  <p class="soft" data-t="intro"></p>
+  <section id="away" hidden><p data-t="away"></p><pre id="command"></pre></section>
+  <section id="here" hidden>
+    <ol><li data-t="step1"></li><li data-t="step2"></li><li data-t="step3"></li></ol>
+    <label><span data-t="speaker"></span><select id="speaker"></select></label>
+    <label><span data-t="volume"></span><input id="volume" type="number" min="5" max="60" step="5" value="30"></label>
+    <div id="settings"></div>
+    <button id="stop" data-t="stop" hidden></button><button id="clear" data-t="clear" hidden></button>
+    <p id="status" role="status"></p>
+    <p id="verdict"></p><p class="soft" id="detail"></p><div id="chart"></div>
+  </section>
+  <section><p class="soft" data-t="limits"></p><p class="soft" data-t="others"></p><p><a href="/calibration" data-t="calibration"></a></p><a href="/" data-t="back"></a></section>
+</main>
+<script type="module">
+import { listen, phases, timbre } from "/calibration.mjs";
+const T = {
+  en: { title:"Subwoofer", back:"Speakers", calibration:"Calibrate the delays", stop:"Stop", clear:"Start again",
+    intro:"Which position of the subwoofer's phase switch is the right one? The same low sound is played with each, and the microphone tells where the subwoofer and the other speakers add up best. Nothing is recorded or sent.",
+    away:"A browser gives the microphone only to this computer's own pages. In the Terminal of the computer that has the microphone, then open /sub instead of /calibration:",
+    step1:"Put the microphone where your head is when you listen, and don't move it any more.", step2:"Set the subwoofer's phase, then press the button with the same number: about 20 seconds of low sounds.", step3:"The same for the other positions. Touch nothing else meanwhile.",
+    speaker:"Speaker with the subwoofer", volume:"Volume of the test (5 to 60)", other:"Other setting",
+    limits:"The microphone needs no calibration to compare: its errors are the same each time. It can't tell whether there is too much bass, and the drawing isn't the true curve of the room.",
+    others:"Once the phase is chosen, \"Other setting\" adds curves to the drawing, for another volume or cutoff for example. A smoother curve where they meet is better, a louder one isn't.",
+    asking:"Allow the microphone…", ready:"The sound starts in", playing:"Listening…", thinking:"Measuring…", stopped:"Stopped.", done:"Measured. Next setting.",
+    faint:"The noise of the room covers most of the bass: turn the volume of the test up, or stop what hums.", loud:"Too loud for the microphone: turn the volume of the test down.", silent:"Not heard. Is this speaker chosen on the speakers' page?",
+    best:(a, next, b) => `${a} is the best: ${next} dB more bass than the next one, ${b}.`, equal:(a, b) => `${a} or ${b}: no difference to hear between them.`, sofar:"So far, ",
+    none:"These settings sound alike: the phase changes nothing here.", where:(a, b) => `The settings differ from ${a} to ${b} Hz.`,
+    mute:"The microphone gives no sound. Is it allowed in System Settings, Privacy, Microphone?", "stop the music first":"Stop the music first.", "OwnTone isn't ready":"The sender isn't ready, try again.", "choose this speaker first":"Tick this speaker on the speakers' page first." },
+  fr: { title:"Caisson de basses", back:"Enceintes", calibration:"Calibrer les délais", stop:"Arrêter", clear:"Recommencer",
+    intro:"Quelle est la bonne position du bouton de phase du caisson ? Le même son grave est joué avec chacune, et le micro dit où le caisson et les enceintes s'additionnent le mieux. Rien n'est enregistré ni envoyé.",
+    away:"Un navigateur ne donne le micro qu'aux pages de l'ordinateur lui-même. Dans le Terminal de l'ordinateur qui a le micro, puis ouvre /sub au lieu de /calibration :",
+    step1:"Mets le micro là où est ta tête quand tu écoutes, et ne le bouge plus.", step2:"Règle la phase du caisson, puis appuie sur le bouton du même nombre : environ 20 secondes de sons graves.", step3:"Pareil pour les autres positions. Ne touche à rien d'autre pendant ce temps.",
+    speaker:"Enceinte qui a le caisson", volume:"Volume du test (5 à 60)", other:"Autre réglage",
+    limits:"Pas besoin de micro calibré pour comparer : ses défauts sont les mêmes à chaque fois. Il ne peut pas dire s'il y a trop de graves, et le dessin n'est pas la vraie courbe de la pièce.",
+    others:"Une fois la phase choisie, « Autre réglage » ajoute des courbes au dessin, par exemple pour un autre volume ou une autre coupure. Une courbe plus régulière là où ils se rejoignent est meilleure, une courbe plus forte non.",
+    asking:"Autorise le micro…", ready:"Le son commence dans", playing:"J'écoute…", thinking:"Je mesure…", stopped:"Arrêté.", done:"Mesuré. Réglage suivant.",
+    faint:"Le bruit de la pièce couvre presque tous les graves : monte le volume du test, ou coupe ce qui ronfle.", loud:"Trop fort pour le micro : baisse le volume du test.", silent:"Pas entendue. Cette enceinte est-elle choisie sur la page des enceintes ?",
+    best:(a, next, b) => `${a} est le meilleur : ${next} dB de graves de plus que le suivant, ${b}.`, equal:(a, b) => `${a} ou ${b} : pas de différence audible entre les deux.`, sofar:"Pour l'instant, ",
+    none:"Ces réglages donnent le même son : la phase ne change rien ici.", where:(a, b) => `Les réglages diffèrent entre ${a} et ${b} Hz.`,
+    mute:"Le micro ne donne aucun son. Est-il autorisé dans Réglages Système, Confidentialité, Micro ?", "stop the music first":"Arrête d'abord la musique.", "OwnTone isn't ready":"Le sender n'est pas prêt, réessaie.", "choose this speaker first":"Coche d'abord cette enceinte sur la page des enceintes." },
+};
+const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ = id => document.getElementById(id);
+document.documentElement.lang = lang;
+document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
+$("command").textContent = `curl -fsS http://${location.host}/microphone.py | python3 - ${location.host}`;
+const number = (x, digits = 1) => x.toLocaleString(lang, { minimumFractionDigits:digits, maximumFractionDigits:digits });
+const say = text => $("status").textContent = text;
+const PHASES = ["0°", "90°", "180°", "270°"], COLOURS = ["#0a84ff", "#ff9f0a", "#30d158", "#ff375f", "#bf5af2", "#64d2ff", "#ac8e68", "#8e8e93"];
+const measured = new Map();  // name of the setting -> dB at each frequency
+let frequencies = [], others = 0, stop;
+
+async function ask(path, values) {
+  const r = await fetch(path, values && { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(values) });
+  const answer = await r.json();
+  if (!r.ok) throw new Error(answer.error);
+  return answer;
+}
+
+function show() {
+  $("settings").replaceChildren(...[...PHASES, t.other].map(name => {
+    const button = document.createElement("button");
+    button.textContent = measured.has(name) ? `${name} ✓` : name;
+    button.className = measured.has(name) ? "done" : "";
+    button.onclick = () => run(name == t.other ? `${t.other} ${others + 1}` : name);
+    return button;
+  }));
+  $("clear").hidden = !measured.size;
+  const names = PHASES.filter(name => measured.has(name)), result = phases(names.map(name => measured.get(name)), frequencies);
+  $("verdict").textContent = $("detail").textContent = "";
+  if (names.length > 1 && result.gains) {
+    const [a, b] = [names[result.best], names[result.second]], start = names.length < PHASES.length ? t.sofar : "";
+    $("verdict").textContent = start + (result.sure ? t.best(a, number(result.next), b) : t.equal(a, b));
+    $("detail").textContent = t.where(Math.round(result.from), Math.round(result.to));
+  } else if (names.length > 1) $("verdict").textContent = result.known < frequencies.length / 3 ? t.faint : t.none;
+  draw();
+}
+
+function draw() {
+  const all = [...measured.values()].flat().filter(x => x !== null);
+  if (!all.length) return $("chart").replaceChildren();
+  const W = 720, H = 300, top = Math.ceil(Math.max(...all) / 5) * 5, bottom = Math.max(top - 50, Math.floor(Math.min(...all) / 5) * 5);
+  const x = f => 40 + (W - 50) * Math.log(f / frequencies[0]) / Math.log(frequencies.at(-1) / frequencies[0]), y = v => 10 + (H - 40) * (top - Math.max(v, bottom)) / (top - bottom);
+  const lines = [30, 40, 50, 60, 80, 100, 150, 200].filter(f => f <= frequencies.at(-1) * 1.01).map(f => `<line x1="${x(f)}" x2="${x(f)}" y1="10" y2="${H - 30}" stroke="var(--line)"/><text x="${x(f)}" y="${H - 12}" text-anchor="middle">${f}</text>`);
+  for (let v = top; v >= bottom; v -= 10) lines.push(`<line x1="40" x2="${W - 10}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="34" y="${y(v) + 4}" text-anchor="end">${v - top}</text>`);
+  let rank = 0;
+  const curves = [...measured].map(([name, values]) => {
+    const colour = COLOURS[PHASES.includes(name) ? PHASES.indexOf(name) : 4 + rank++ % 4];
+    let path = "", pen = "M";
+    values.forEach((v, i) => { if (v === null) pen = "M"; else { path += `${pen}${x(frequencies[i]).toFixed(1)} ${y(v).toFixed(1)}`; pen = "L"; } });
+    return { name, colour, path };
+  });
+  $("chart").innerHTML = `<svg viewBox="0 0 ${W} ${H + 26}" role="img" aria-label="dB, Hz">${lines.join("")}${curves.map(c => `<path d="${c.path}" fill="none" stroke="${c.colour}" stroke-width="2.5"/>`).join("")}${
+    curves.map((c, i) => `<rect x="${40 + i * 84}" y="${H + 8}" width="12" height="12" rx="3" fill="${c.colour}"/><text x="${57 + i * 84}" y="${H + 18}">${c.name}</text>`).join("")}</svg>`;
+}
+
+// The microphone as it is: what a browser does for calls would spoil the measure
+async function microphone() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1 } });
+  const track = stream.getAudioTracks()[0], context = new AudioContext(), chunks = [];
+  const close = () => { track.stop(); context.close(); };
+  try {
+    const code = 'registerProcessor("tap", class extends AudioWorkletProcessor { process([[one]]) { if (one) this.port.postMessage(one.slice()); return true; } })';
+    await context.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type:"text/javascript" })));
+    const tap = new AudioWorkletNode(context, "tap", { numberOfOutputs:0 });
+    tap.port.onmessage = e => chunks.push(e.data);
+    context.createMediaStreamSource(stream).connect(tap);
+    await context.resume();
+  } catch (error) { close(); throw error; }
+  return { rate:context.sampleRate, chunks, close };
+}
+
+async function run(name) {
+  let mic, playing = false;
+  const stopped = new Promise((_, no) => stop = () => no(new Error("stopped")));
+  stopped.catch(() => {});
+  const wait = ms => Promise.race([stopped, new Promise(yes => setTimeout(yes, ms))]);
+  const busy = on => { document.querySelectorAll("#settings button, #clear, #speaker, #volume").forEach(e => e.disabled = on); $("stop").hidden = !on; };
+  busy(true);
+  try {
+    say(t.asking);
+    mic = await microphone();
+    playing = true;
+    const state = await Promise.race([stopped, ask("/api/calibration", { volume:Math.round(Number($("volume").value)), tone:"bass", only:$("speaker").value })]), c = state.calibration;
+    const start = performance.now() + (c.at_ns - state.now_ns) / 1e6;
+    for (let left; (left = start - performance.now()) > 500;) { say(`${name}. ${t.ready} ${Math.round(left / 1000)} s`); await wait(Math.min(left - 400, 1000)); }
+    mic.chunks.length = 0;
+    say(`${name}. ${t.playing}`);
+    await wait(c.seconds * 1000 + 1900);
+    playing = false;
+    say(t.thinking);
+    await wait(50);
+    const recording = new Float32Array(mic.chunks.reduce((sum, x) => sum + x.length, 0));
+    mic.chunks.reduce((at, x) => { recording.set(x, at); return at + x.length; }, 0);
+    const [one] = timbre(recording, mic.rate, c.plan, listen(recording, mic.rate, c.plan));
+    if (!one) throw new Error("silent");
+    if (recording.some(x => Math.abs(x) > 0.99)) throw new Error("loud");
+    if (one.filter(x => x !== null).length < one.length / 3) throw new Error("faint");
+    frequencies = c.plan.tone.thirds;
+    if (!PHASES.includes(name)) others++;
+    measured.set(name, one);
+    ask("/api/calibration", { measured:`subwoofer ${name}: ${one.map((x, i) => x === null ? "?" : `${Math.round(frequencies[i])}:${x.toFixed(1)}`).join(" ")}` }).catch(() => {});
+    say(t.done);
+  } catch (error) {
+    if (playing) ask("/api/calibration", { stop:true }).catch(() => {});
+    say(t[error.message] || `${error}`);
+  }
+  mic?.close();
+  show();
+  busy(false);
+}
+
+$("stop").onclick = () => stop();
+$("clear").onclick = () => { measured.clear(); others = 0; say(""); show(); };
+if (!navigator.mediaDevices) $("away").hidden = false;
+else {
+  $("here").hidden = false;
+  try {
+    const speakers = ((await ask("/api/state")).speakers || []).filter(s => s.selected);
+    $("speaker").replaceChildren(...speakers.map(s => new Option(s.name, s.id)));
+    // A HomePod has no subwoofer: rather the one that something else drives, the WiiM
+    $("speaker").value = (speakers.find(s => !s.follow) || speakers[0])?.id ?? "";
+    show();
+  } catch (error) { say(`${error}`); }
+}
+</script>
+</body>
+</html>

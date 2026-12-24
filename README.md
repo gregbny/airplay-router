@@ -167,6 +167,14 @@ The level is only a comparison between speakers at the volume of the test, from 
 place of the microphone and the HomePod's own processing count. The test sets the speakers' volume, which
 the next stream sets again. If a WiiM's own delay changes, with wiim-volsync's presets for example, measure again.
 
+### The phase of a subwoofer
+
+On the same computer, the calibration page leads to **Set a subwoofer**. One speaker plays the same slow sweep, from 22 to
+260 Hz, with each position of the subwoofer's phase switch, that you turn in between. The page tells with which one the
+subwoofer and the other speakers add up best, or that two are as good. The microphone's own errors are the same each time, so it
+needs no calibration. For another volume or cutoff it only draws the curves: a microphone that isn't calibrated can't tell the
+right amount of bass. Tested in simulated rooms only.
+
 ## Measure
 
 1. Name the test on the page, e.g. `Mac, YouTube, Safari`.

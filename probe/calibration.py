@@ -6,6 +6,7 @@ not together: a loud speaker would hide a faint one. Nothing reconnects between 
 
 import math
 from array import array
+from collections import namedtuple
 
 import sound
 from relay import RATE
@@ -22,11 +23,13 @@ ROUNDS = 5
 SHIFT = 0.1  # each round is longer than the one before: a delay of a whole round can't look right
 
 # To compare how the speakers sound, not only when: slow sweeps after the others, and thirds of an octave
-TONE_LOW, TONE_HIGH = 50, 18000
-TONE_SECONDS = 3
-TONE_TAIL = 0.8
 TONE_ROUNDS = 2
-THIRDS = [round(1000 * 2 ** (n / 3), 1) for n in range(-12, 13)]  # 62.5 Hz to 16 kHz
+Tone = namedtuple("Tone", "low high seconds tail frequencies")
+TONES = {
+    "timbre": Tone(50, 18000, 3, 0.8, [round(1000 * 2 ** (n / 3), 1) for n in range(-12, 13)]),  # 62.5 Hz to 16 kHz
+    # Only the lowest sounds, to compare the settings of one speaker's subwoofer, see sub.html. A room answers longer there
+    "bass": Tone(22, 260, 6, 1.2, [round(28 * 2 ** (n / 12), 1) for n in range(35)]),  # to 200 Hz
+}
 
 
 def sweep(legs, rate=RATE):
@@ -48,28 +51,30 @@ def times(speakers):
             for k in range(speakers)]
 
 
-def tones(speakers):
+def tones(speakers, kind):
     """When each speaker's long sweeps start, and when nobody plays, for the noise."""
-    first, slot = times(speakers)[-1][-1] + SLOT, TONE_SECONDS + TONE_TAIL
+    first, slot = times(speakers)[-1][-1] + SLOT, TONES[kind].seconds + TONES[kind].tail
     starts = [[first + (r * speakers + k) * slot for r in range(TONE_ROUNDS)] for k in range(speakers)]
     return starts, first + TONE_ROUNDS * speakers * slot
 
 
-def tone():
-    """One slow sweep through all that is heard, as long in each octave."""
-    count, octaves = round(TONE_SECONDS * RATE), math.log(TONE_HIGH / TONE_LOW)
-    scale = 2 * math.pi * TONE_LOW * TONE_SECONDS / octaves
+def tone(kind):
+    """One slow sweep, as long in each octave."""
+    low, high, seconds = TONES[kind][:3]
+    count, octaves = round(seconds * RATE), math.log(high / low)
+    scale = 2 * math.pi * low * seconds / octaves
     return [math.sin(scale * (math.exp(octaves * i / count) - 1)) * min(1, i / RATE / FADE, (count - i) / RATE / FADE)
             for i in range(count)]
 
 
-def seconds(speakers, tone=False):
-    return tones(speakers)[1] + TONE_SECONDS + TONE_TAIL if tone else times(speakers)[-1][-1] + SLOT
+def seconds(speakers, kind=None):
+    """`kind`: of the slow sweeps, if any."""
+    return tones(speakers, kind)[1] + TONES[kind].seconds + TONES[kind].tail if kind else times(speakers)[-1][-1] + SLOT
 
 
-def track(k, speakers, with_tone=False):
+def track(k, speakers, kind=None):
     """What the speaker number k of so many plays: 16 bits, stereo, both sides alike."""
-    audio = array("h", bytes(round(seconds(speakers, with_tone) * RATE) * 4))
+    audio = array("h", bytes(round(seconds(speakers, kind) * RATE) * 4))
 
     def put(samples, starts):
         one = array("h", (round(s * AMPLITUDE * 32767) for s in samples for _ in range(2)))
@@ -78,19 +83,19 @@ def track(k, speakers, with_tone=False):
             audio[at : at + len(one)] = one
 
     put(sweep(LEGS[k]), times(speakers)[k])
-    if with_tone:
-        put(tone(), tones(speakers)[0][k])
+    if kind:
+        put(tone(kind), tones(speakers, kind)[0][k])
     return audio.tobytes()
 
 
-def plan(speakers, with_tone=False):
+def plan(speakers, kind=None):
     """What calibration.mjs needs."""
     plan = {"low": LOW, "high": HIGH, "seconds": SECONDS, "fade": FADE,
             "sweeps": [{"legs": LEGS[k], "times": times(speakers)[k]} for k in range(speakers)]}
-    if with_tone:
-        starts, quiet = tones(speakers)
+    if kind:
+        (starts, quiet), one = tones(speakers, kind), TONES[kind]
         # what 1 dB of each band of the equalizer does at each frequency, in dB
-        shapes = [[round(sound.response([sound.biquad(kind, frequency, 4)], f) / 4, 4) for f in THIRDS] for kind, frequency in sound.BANDS]
-        plan["tone"] = {"low": TONE_LOW, "high": TONE_HIGH, "seconds": TONE_SECONDS, "tail": TONE_TAIL, "times": starts, "quiet": quiet,
-                        "thirds": THIRDS, "bands": [frequency for _, frequency in sound.BANDS], "shapes": shapes}
+        shapes = [[round(sound.response([sound.biquad(shape, frequency, 4)], f) / 4, 4) for f in one.frequencies] for shape, frequency in sound.BANDS]
+        plan["tone"] = {"low": one.low, "high": one.high, "seconds": one.seconds, "tail": one.tail, "times": starts, "quiet": quiet,
+                        "thirds": one.frequencies, "bands": [frequency for _, frequency in sound.BANDS], "shapes": shapes}
     return plan

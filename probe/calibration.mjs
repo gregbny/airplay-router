@@ -281,3 +281,20 @@ export function equalizers(heard, reference, { thirds, shapes }) {
     return { eq: before - after < 0.3 ? eq.map(() => 0) : eq, before, after: before - after < 0.3 ? before : after, missing: left(eq.map(() => 0)) };
   });
 }
+
+// ---- A subwoofer's settings, compared by the bass that is heard with each: its own phase against the other speakers'.
+// Only where the settings make a difference does the subwoofer meet them. The microphone's colour is the same for all.
+
+const DIFFERS = 2;       // dB between the loudest setting and the faintest: where it matters
+const SURE = 1;          // dB from the best setting to the next one, below which either is as good
+
+// `measures`: for each setting, the power (dB) at each of the frequencies, null where the noise covers it.
+// `gains`: dB above the average of the settings, null if they can't be told apart. `next`: from the best one to the second
+export function phases(measures, frequencies) {
+  const known = frequencies.map((_, i) => i).filter(i => measures.every(m => m[i] !== null));
+  const where = known.filter(i => Math.max(...measures.map(m => m[i])) - Math.min(...measures.map(m => m[i])) >= DIFFERS);
+  if (measures.length < 2 || known.length < frequencies.length / 3 || where.length < 4) return { gains: null, known: known.length };
+  const sums = measures.map(m => where.reduce((sum, i) => sum + m[i], 0) / where.length), mean = sums.reduce((a, b) => a + b) / sums.length;
+  const order = sums.map((_, k) => k).sort((a, b) => sums[b] - sums[a]), next = sums[order[0]] - sums[order[1]];
+  return { gains: sums.map(s => s - mean), best: order[0], second: order[1], next, sure: next >= SURE, from: frequencies[where[0]], to: frequencies[where.at(-1)], known: known.length };
+}
