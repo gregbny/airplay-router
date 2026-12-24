@@ -825,7 +825,7 @@ index 8797f9c..542ca21 100644
  outputs_priority(struct output_device *device);
  
 diff --git a/src/outputs/airplay.c b/src/outputs/airplay.c
-index 4c4b6b5..2bfff26 100644
+index 4c4b6b5..82f552e 100644
 --- a/src/outputs/airplay.c
 +++ b/src/outputs/airplay.c
 @@ -24,6 +24,9 @@
@@ -2088,7 +2088,7 @@ index 4c4b6b5..2bfff26 100644
  
    mrp_playbackstate_send(session, AIRPLAY_MRP_PAUSED);
  
-@@ -4828,13 +5761,216 @@ airplay_device_authorize(struct output_device *device, const char *pin, int call
+@@ -4828,13 +5761,218 @@ airplay_device_authorize(struct output_device *device, const char *pin, int call
    return 1;
  }
  
@@ -2102,10 +2102,10 @@ index 4c4b6b5..2bfff26 100644
 +
 +struct film_ring
 +{
-+  uint32_t version; // Odd while the rest changes
++  uint32_t version; // Which index is the good one, by its last bit. The other one may be changing
 +  uint32_t size;
-+  int64_t spans[2][2]; // The frames that are there: from, to
-+  uint8_t unused[24]; // The frames begin at 64
++  int64_t spans[2][2][2]; // Of each index, the frames that are there: from, to
++  uint8_t unused[56]; // The frames begin at 128
 +  int16_t frames[][4];
 +};
 +
@@ -2146,15 +2146,17 @@ index 4c4b6b5..2bfff26 100644
 +  uint32_t version;
 +  int i;
 +
-+  for (i = 0; i < 3; i++)
++  // The writer may be held up at any point: this never waits for it. It writes about 20 times per
++  // second, so its next write can't spoil more than one try.
++  for (i = 0; i < 100; i++)
 +    {
 +      version = __atomic_load_n(&ring->version, __ATOMIC_ACQUIRE);
-+      memcpy(spans, ring->spans, sizeof(spans));
++      memcpy(spans, ring->spans[version % 2], sizeof(spans));
 +      __atomic_thread_fence(__ATOMIC_ACQUIRE);
-+      if (version % 2 == 0 && version == __atomic_load_n(&ring->version, __ATOMIC_RELAXED))
++      if (version == __atomic_load_n(&ring->version, __ATOMIC_RELAXED))
 +	break;
 +    }
-+  if (i == 3)
++  if (i == 100)
 +    return place;
 +
 +  for (i = 0; i < 2; i++)
@@ -2305,7 +2307,7 @@ index 4c4b6b5..2bfff26 100644
    for (ams = airplay_master_sessions; ams; ams = ams->next)
      {
        for (i = 0; obuf->data[i].buffer; i++)
-@@ -4845,6 +5981,10 @@ airplay_write(struct output_buffer *obuf)
+@@ -4845,6 +5983,10 @@ airplay_write(struct output_buffer *obuf)
  	  // Set ams->cur_stamp, which involves a calculation of which session
  	  // rtptime corresponds to the pts we are given by the player.
  	  timestamp_set(ams, obuf->pts);
@@ -2316,7 +2318,7 @@ index 4c4b6b5..2bfff26 100644
  
  	  // Sends sync packets to new sessions, and if it is sync time then also to old sessions
  	  packets_sync_send(ams);
-@@ -4858,6 +5998,9 @@ airplay_write(struct output_buffer *obuf)
+@@ -4858,6 +6000,9 @@ airplay_write(struct output_buffer *obuf)
  	    {
  	      evbuffer_remove(ams->input_buffer, ams->rawbuf, ams->rawbuf_size);
  	      ams->input_buffer_samples -= ams->samples_per_packet;
@@ -2326,7 +2328,7 @@ index 4c4b6b5..2bfff26 100644
  
  	      packets_send(ams);
  	    }
-@@ -4868,7 +6011,7 @@ airplay_write(struct output_buffer *obuf)
+@@ -4868,7 +6013,7 @@ airplay_write(struct output_buffer *obuf)
    // initialization sync and rtp packets via packets_sync_send and packets_send)
    for (session = airplay_sessions; session; session = session->next)
      {
@@ -2335,7 +2337,7 @@ index 4c4b6b5..2bfff26 100644
  	continue;
  
        // Start sending progress to keep ATV's alive
-@@ -5004,6 +6147,8 @@ struct output_definition output_airplay =
+@@ -5004,6 +6149,8 @@ struct output_definition output_airplay =
    .device_volume_set = airplay_set_volume_one,
    .device_volume_to_pct = airplay_volume_to_pct,
    .write = airplay_write,

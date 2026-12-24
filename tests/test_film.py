@@ -134,6 +134,26 @@ class RingTest(unittest.TestCase):
         self.assertEqual(self.ring.spans[0], (5060 + 70 * 4410 - ring.SIZE, 5060 + 70 * 4410))
         self.assertEqual(self.ring.read(5060 + 60 * 4410, 1), sound(65, 1))
 
+    def test_an_index_half_written_is_never_the_one_in_use(self):
+        """OwnTone took the film for missing for a packet when it read while we were held up in the middle."""
+        def index():  # as film_end() reads it
+            version = struct.unpack("=I", self.ring.memory[:4])[0]
+            return ring.SPANS.unpack_from(self.ring.memory, ring.INDEX + version % 2 * ring.SPANS.size)
+        self.ring.write(1000, bytes(ring.FRAME * 200))
+        memory, seen = self.ring.memory, []
+
+        class Slow:  # reads after each step of the writer
+            def __setitem__(_, where, data):
+                memory[where] = data
+                self.ring.memory = memory
+                seen.append(index())
+                self.ring.memory = slow
+        slow = self.ring.memory = Slow()
+        self.ring.write(1200, bytes(ring.FRAME * 100))
+        self.ring.memory = memory
+        self.assertEqual(set(seen), {(1000, 1200, 0, 0), (1000, 1300, 0, 0)})
+        self.assertEqual(seen, sorted(seen))
+
 
 class PlaceTest(unittest.TestCase):
     """The film must be where the stereo of the same moment went, to the sample."""

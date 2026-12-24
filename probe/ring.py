@@ -11,8 +11,9 @@ import struct
 RATE = 44100
 FRAME = 8  # bytes: 16 bits, 4 channels
 SIZE = 1 << 18  # frames, about 6 s
-HEAD = struct.Struct("=II4q")  # version, odd while it changes; size; two spans of frames that are there
-DATA = 64
+SPANS = struct.Struct("=4q")  # two spans of frames that are there
+INDEX = 8  # after a version and the size: two indexes, the version's last bit tells which one is good
+DATA = 128
 NEAR = 2  # frames: less than this is rounding
 
 
@@ -31,14 +32,14 @@ class Ring:
         self.version = 0
         self.spans = [(0, 0), (0, 0)]  # the one that grows, the one before
         self.head()
+        self.memory[4:INDEX] = struct.pack("=I", SIZE)
 
     def head(self):
-        size = struct.pack("=I", SIZE)
-        self.version += 1
-        self.memory[0:4] = struct.pack("=I", self.version & 0xFFFFFFFF)
-        self.memory[4 : HEAD.size] = size + struct.pack("=4q", *self.spans[0], *self.spans[1])
-        self.version += 1
-        self.memory[0:4] = struct.pack("=I", self.version & 0xFFFFFFFF)
+        """In the index that isn't in use, then it is: OwnTone never finds one half written, even if we are held up here."""
+        self.version = (self.version + 1) % (1 << 32)
+        at = INDEX + self.version % 2 * SPANS.size
+        self.memory[at : at + SPANS.size] = SPANS.pack(*self.spans[0], *self.spans[1])
+        self.memory[0:4] = struct.pack("=I", self.version)
 
     def write(self, at, sound):
         """From this place on. Returns where the next one would be."""
