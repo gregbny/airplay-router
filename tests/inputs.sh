@@ -11,6 +11,7 @@ cleanup() {
     for name in probe sender room other caldera spotify; do echo "--- $name ---"; docker logs -t "$name" 2>&1 | tail -n 70; done
   fi
   docker rm -f probe sender room other caldera spotify >/dev/null 2>&1 || true
+  docker volume rm spotify-data >/dev/null 2>&1 || true
   docker network rm inputs-test >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -27,6 +28,7 @@ docker create --name caldera --network inputs-test --add-host plex.tv:127.0.0.1 
 docker cp "$here/plex_music.py" caldera:/plex_music.py
 docker start caldera >/dev/null
 for name in room other; do docker cp "$here/onsets.py" "$name:/onsets.py"; done
-run spotify -p 8093:8091 -e ROUTER=probe -e PLAYER_NAME=Test "$spotify"
+docker run --rm -v spotify-data:/data --entrypoint chown "$spotify" 99:100 /data  # as Unraid does
+run spotify -p 8093:8091 -v spotify-data:/data -e ROUTER=probe -e PLAYER_NAME=Test "$spotify"
 docker cp "$here/fake_soloist.py" spotify:/fake_soloist.py
 python3 "$here/inputs_check.py"

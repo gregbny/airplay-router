@@ -34,6 +34,7 @@ QUIET_SECONDS = 600  # without music, before a new build replaces the one that r
 FRAME = 4  # bytes
 CHUNK = 352 * FRAME
 PIPE_BYTES = 16384  # short, or a pause would be heard late
+FAILED_SECONDS = 60
 RESERVE_MS = 400  # in PulseAudio: it puts silence where Soloist is late, and the network takes the sound in bursts
 AUDIO = struct.Struct("!QI")  # serial, length
 NEAR_END_MS = 15000  # a new track so late in the last one follows by itself, maybe with a crossfade
@@ -414,13 +415,16 @@ def make_handler(player, soloist):
 def sound_server():
     """PulseAudio, whose only output is the pipe that `forward` reads. Without it there is nothing left to do."""
     process = subprocess.Popen(
-        ["pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1", "--log-level=error", "--resample-method=speex-float-5",
+        ["pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no", "--exit-idle-time=-1", "--log-level=error", "--resample-method=speex-float-5",
          f"--load=module-native-protocol-unix socket={RUN}/pulse auth-anonymous=1",
          f"--load=module-pipe-sink file={RUN}/audio format=s16le rate=44100 channels=2 sink_name=router",
-         "--load=module-suspend-on-idle timeout=5"])
+         "--load=module-suspend-on-idle timeout=5"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
     def watch():
-        log(f"PulseAudio stopped with code {process.wait()}")
+        for line in process.stdout:
+            log(f"pulseaudio: {line.rstrip()}")
+        log(f"PulseAudio stopped with code {process.wait()}: this container starts again in {FAILED_SECONDS} s")
+        time.sleep(FAILED_SECONDS)  # Unraid shows no log of a container that is always starting
         os._exit(1)
 
     threading.Thread(target=watch, daemon=True).start()
@@ -431,6 +435,7 @@ def main():
         sys.exit("ROUTER is missing: the IP address of the airplay-router container")
     DATA.mkdir(parents=True, exist_ok=True)
     RUN.mkdir(parents=True, exist_ok=True)
+    os.environ["HOME"] = str(RUN)  # PulseAudio refuses one that isn't its user's, as the folders that Unraid makes
     (RUN / "audio").unlink(missing_ok=True)
     os.mkfifo(RUN / "audio", 0o600)
     pipe = os.open(RUN / "audio", os.O_RDWR)  # read and write: never an end of file
