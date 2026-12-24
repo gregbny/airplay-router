@@ -35,7 +35,10 @@ FRAME = 4  # bytes
 CHUNK = 352 * FRAME
 PIPE_BYTES = 16384  # short, or a pause would be heard late
 FAILED_SECONDS = 60
-RESERVE_MS = 400  # in PulseAudio: it puts silence where Soloist is late, and the network takes the sound in bursts
+# airplay-router takes the sound in bursts. PulseAudio must not feel them: it puts silence where Soloist is late.
+# Never ask it for more reserve instead (PULSE_LATENCY_MSEC): it would wait for sound that Soloist doesn't write.
+PACE = 1.1  # of the music, at most
+MUTE_SECONDS = 3  # playing without any sound for this long: look why
 AUDIO = struct.Struct("!QI")  # serial, length
 NEAR_END_MS = 15000  # a new track so late in the last one follows by itself, maybe with a crossfade
 JUMP_MS = 1500
@@ -43,13 +46,14 @@ JUMP_MS = 1500
 
 class Log:
     def __init__(self):
-        self.lines = deque(maxlen=400)
+        self.lines = deque(maxlen=1500)
         self.secret = None
 
     def __call__(self, line):
         line = re.sub(r"\x1b?\[[\d;]*m", "", line)
         if self.secret:
             line = line.replace(self.secret, "(key)")
+        line = re.sub(r"[\w+/=.-]{60,}", "(long)", line)  # Soloist's own messages may hold tokens
         self.lines.append(f"{time.strftime('%H:%M:%S')} {line}")
         print(line, flush=True)
 
@@ -85,7 +89,7 @@ class Player:
         self.position, self.moving, self.at = 0, False, time.monotonic()
         self.serial = time.time_ns()  # above those of the previous start
         self.moved = -10  # when a new place came that may be the one of a new track
-        self.last_music = time.monotonic()
+        self.last_music = self.last_sound = time.monotonic()
         self.socket = None
 
     def now(self):
@@ -191,8 +195,10 @@ def connect(kind):
 
 def forward(pipe, player, connection):
     """The sound, which airplay-router reads at the pace of the music: Soloist follows."""
-    rest, serial = b"", player.serial
+    rest, serial, due = b"", player.serial, 0
     while True:
+        if (early := due - time.monotonic()) > 0:
+            time.sleep(early)
         empty = not select.select([pipe], [], [], 0)[0]
         if empty and len(rest) >= FRAME and not select.select([pipe], [], [], 0.1)[0]:
             whole = len(rest) // FRAME * FRAME
@@ -210,7 +216,9 @@ def forward(pipe, player, connection):
             rest = rest[len(rest) // FRAME * FRAME :]
         rest += os.read(pipe, CHUNK - len(rest))
         if len(rest) == CHUNK:
+            due = max(due, time.monotonic() - 0.01) + CHUNK / FRAME / 44100 / PACE
             connection.sendall(AUDIO.pack(serial, CHUNK) + rest)
+            player.last_sound = time.monotonic()
             rest = b""
 
 
@@ -234,6 +242,29 @@ def tell(player, connection):
             now = {**player.snapshot(), "step": step(player), "port": PORT}
             connection.sendall(json.dumps(now).encode() + b"\n")
             player.changed.wait(5)
+
+
+def explain(player):
+    """In the log, what PulseAudio knows when Soloist plays and nothing comes."""
+    told = None
+    while True:
+        time.sleep(1)
+        with player.changed:
+            playing = player.active and player.status in ("playing", "buffering")
+        if not playing:
+            told, player.last_sound = None, time.monotonic()
+        elif told != player.uri and time.monotonic() - player.last_sound > MUTE_SECONDS:
+            told = player.uri
+            log(f"no sound for {MUTE_SECONDS} s although Soloist is {player.status}")
+            for what in ("sinks", "sink-inputs"):
+                try:
+                    text = subprocess.run(["pactl", "list", what], env={**os.environ, "PULSE_SERVER": f"unix:{RUN}/pulse"},
+                                          capture_output=True, text=True, timeout=5).stdout
+                except (OSError, subprocess.SubprocessError) as error:
+                    text = repr(error)
+                for line in text.strip().splitlines() or [f"no {what}"]:
+                    if line.strip():
+                        log(f"pulseaudio: {line.strip()}")
 
 
 def keep(what, kind, *values):
@@ -344,9 +375,9 @@ class Soloist:
                 self.wake.clear()
                 self.process = subprocess.Popen(
                     [str(SOLOIST), "-n", NAME, "-D", str(SESSION), "-C", str(DATA / "cache"), "-z", "1000", "-w", API,
-                     "-i", str(self.player.volume or 25), "--volume-passthrough"],
+                     "-i", str(self.player.volume or 25), "--volume-passthrough", "-v"],
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                    env={**os.environ, "PULSE_SERVER": f"unix:{RUN}/pulse", "PULSE_LATENCY_MSEC": str(RESERVE_MS)})
+                    env={**os.environ, "PULSE_SERVER": f"unix:{RUN}/pulse"})
                 for line in self.process.stdout:
                     log(f"soloist: {line.rstrip()}")
                 code = self.process.wait()
@@ -422,7 +453,8 @@ def sound_server():
 
     def watch():
         for line in process.stdout:
-            log(f"pulseaudio: {line.rstrip()}")
+            if "system_bus_socket" not in line:  # there is none here
+                log(f"pulseaudio: {line.rstrip()}")
         log(f"PulseAudio stopped with code {process.wait()}: this container starts again in {FAILED_SECONDS} s")
         time.sleep(FAILED_SECONDS)  # Unraid shows no log of a container that is always starting
         os._exit(1)
@@ -451,7 +483,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     sound_server()
-    for target, *values in ((keep, forward, b"SOUND", pipe, player), (keep, tell, b"STATE", player), (player.listen,),
+    for target, *values in ((keep, forward, b"SOUND", pipe, player), (keep, tell, b"STATE", player), (player.listen,), (explain, player),
                             (soloist.watch,), (soloist.run,)):
         threading.Thread(target=target, args=values, daemon=True).start()
     ThreadingHTTPServer(("", PORT), make_handler(player, soloist)).serve_forever()

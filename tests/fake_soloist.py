@@ -67,27 +67,83 @@ def snapshot():
     return {"type": "playback_state", "status": state["status"], "item": item(), "position": position(), "volume": state["volume"], "is_active": state["active"]}
 
 
-def play():
-    """With the simple interface of libpulse. A pause: nothing more is written, what was goes on."""
-    class Format(ctypes.Structure):
-        _fields_ = [("format", ctypes.c_int), ("rate", ctypes.c_uint32), ("channels", ctypes.c_uint8)]
+class Format(ctypes.Structure):
+    _fields_ = [("format", ctypes.c_int), ("rate", ctypes.c_uint32), ("channels", ctypes.c_uint8)]
 
-    pulse, error = ctypes.CDLL("libpulse-simple.so.0"), ctypes.c_int()
-    pulse.pa_simple_new.restype = ctypes.c_void_p
-    out = ctypes.c_void_p(pulse.pa_simple_new(None, b"fake", 1, None, b"music", ctypes.byref(Format(5, RATE, 2)), None, None, ctypes.byref(error)))
-    assert out, f"PulseAudio refuses: {error.value}"
-    track = None
+
+class Reserve(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint32) for name in ("maxlength", "tlength", "prebuf", "minreq", "fragsize")]
+
+
+class Output:
+    """As the real one, with the asynchronous interface of libpulse. It never writes more in advance than the
+    RESERVE it asked for, even if PulseAudio would take, or waits for, more."""
+
+    RESERVE = RATE // 5 * 8
+
+    def __init__(self):
+        self.pulse = pulse = ctypes.CDLL("libpulse.so.0")
+        pulse.pa_stream_flush.restype = ctypes.c_void_p
+        for name in ("threaded_mainloop_new", "threaded_mainloop_get_api", "context_new", "stream_new"):
+            getattr(pulse, "pa_" + name).restype = ctypes.c_void_p
+        pulse.pa_stream_writable_size.restype = ctypes.c_size_t
+        pulse.pa_stream_get_buffer_attr.restype = ctypes.POINTER(Reserve)
+        self.loop = ctypes.c_void_p(pulse.pa_threaded_mainloop_new())
+        context = ctypes.c_void_p(pulse.pa_context_new(ctypes.c_void_p(pulse.pa_threaded_mainloop_get_api(self.loop)), b"fake"))
+        assert pulse.pa_context_connect(context, None, 0, None) == 0
+        assert pulse.pa_threaded_mainloop_start(self.loop) == 0
+        self.wait(lambda: pulse.pa_context_get_state(context) == 4)
+        with self:
+            self.stream = ctypes.c_void_p(pulse.pa_stream_new(context, b"music", ctypes.byref(Format(5, RATE, 2)), None))
+            any_size = 0xFFFFFFFF
+            reserve = Reserve(any_size, self.RESERVE, any_size, any_size, any_size)
+            assert pulse.pa_stream_connect_playback(self.stream, None, ctypes.byref(reserve), 0x2000, None, None) == 0
+        self.wait(lambda: pulse.pa_stream_get_state(self.stream) == 2)
+        with self:
+            self.length = pulse.pa_stream_get_buffer_attr(self.stream).contents.tlength
+
+    def __enter__(self):
+        self.pulse.pa_threaded_mainloop_lock(self.loop)
+
+    def __exit__(self, *_):
+        self.pulse.pa_threaded_mainloop_unlock(self.loop)
+
+    def wait(self, check):
+        for _ in range(500):
+            with self:
+                if check():
+                    return
+            time.sleep(0.01)
+        raise SystemExit("PulseAudio doesn't answer")
+
+    def flush(self):
+        with self:
+            self.pulse.pa_operation_unref(ctypes.c_void_p(self.pulse.pa_stream_flush(self.stream, None, None)))
+
+    def write(self, block):
+        while True:
+            with self:
+                waiting = self.length - self.pulse.pa_stream_writable_size(self.stream)
+                if waiting + len(block) <= min(self.length, self.RESERVE):
+                    assert self.pulse.pa_stream_write(self.stream, block, ctypes.c_size_t(len(block)), None, ctypes.c_int64(0), 0) == 0
+                    return
+            time.sleep(0.005)
+
+
+def play():
+    """A pause: nothing more is written, what was goes on."""
+    out, track = Output(), None
     while True:
         with lock:
             while state["status"] != "playing":
                 lock.wait()
             if track not in (None, state["track"]):
-                pulse.pa_simple_flush(out, None)
+                out.flush()
             track = state["track"]
             start = state["at"] % (3 * RATE)
             block = sounds[track][start * 8 : (start + BLOCK) * 8]
             state["at"] += len(block) // 8
-        assert pulse.pa_simple_write(out, block, len(block), ctypes.byref(error)) == 0
+        out.write(block)
 
 
 def load(track):
