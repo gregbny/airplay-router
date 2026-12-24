@@ -1,16 +1,16 @@
 #!/bin/sh
-# End-to-end test of the other sources, for the CI only. $1 is the image, $2 the one of Caldera.
-# A stand-in plays Spotify's part, there is no account here. Caldera is the real one, with
+# End-to-end test of the other sources, for the CI only. $1 is the image, $2 the one of Caldera, $3 the one of Spotify.
+# The real Soloist is installed and given a made-up key, then a stand-in plays, as there is no account here. Caldera is the real one, with
 # a stand-in for its Plex server and for plex.tv. The speakers are two copies of the image, on a private Docker network.
 set -eu
-image=$1 caldera=$2
+image=$1 caldera=$2 spotify=$3
 here=$(cd "$(dirname "$0")" && pwd)
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
-    for name in probe sender room other caldera; do echo "--- $name ---"; docker logs -t "$name" 2>&1 | tail -n 70; done
+    for name in probe sender room other caldera spotify; do echo "--- $name ---"; docker logs -t "$name" 2>&1 | tail -n 70; done
   fi
-  docker rm -f probe sender room other caldera >/dev/null 2>&1 || true
+  docker rm -f probe sender room other caldera spotify >/dev/null 2>&1 || true
   docker network rm inputs-test >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -27,5 +27,6 @@ docker create --name caldera --network inputs-test --add-host plex.tv:127.0.0.1 
 docker cp "$here/plex_music.py" caldera:/plex_music.py
 docker start caldera >/dev/null
 for name in room other; do docker cp "$here/onsets.py" "$name:/onsets.py"; done
-docker cp "$here/fake_spotify.py" probe:/fake_spotify.py
+run spotify -p 8093:8091 -e ROUTER=probe -e PLAYER_NAME=Test "$spotify"
+docker cp "$here/fake_soloist.py" spotify:/fake_soloist.py
 python3 "$here/inputs_check.py"

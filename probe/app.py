@@ -30,7 +30,6 @@ NAME = os.environ.get("NAME") or "Maison (test)"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 RUN_DIR = Path(os.environ.get("RUN_DIR", "/run/probe"))
 HERE = Path(__file__).parent
-SPOTIFY_NAME = os.environ.get("SPOTIFY_NAME") or NAME
 SENDER = os.environ.get("SENDER", "").strip()  # address of the sender's container
 RELAY_LEAD = 1.3  # seconds: how long before its play time the audio goes to the sender
 
@@ -342,7 +341,6 @@ class Probe:
         self.forwarder = relay.Forwarder(SENDER, self.add_log) if SENDER else None
         self.router = inputs.Router(self.forwarder, self.add_log, run_dir) if SENDER else None
         self.inputs_file = data_dir / "inputs.json"
-        self.spotify = False  # Spotify Connect is on
         self.ear = ear.Ear(os.environ.get("PLEX_URL", "").strip(), os.environ.get("PLEX_TOKEN", "").strip(), self.add_log)
         self.films = False  # recognise the films, without changing the sound
         self.silence = False  # a realtime stream that goes silent at once is paused
@@ -353,7 +351,7 @@ class Probe:
     def load(self):
         try:
             saved = json.loads(self.inputs_file.read_text())
-            self.spotify, self.films, self.silence = (saved.get(k) is True for k in ("spotify", "films", "silence"))
+            self.films, self.silence = (saved.get(k) is True for k in ("films", "silence"))
         except (OSError, ValueError, AttributeError):
             pass
         try:
@@ -368,7 +366,7 @@ class Probe:
 
     def save(self):
         sessions = self.all_sessions()
-        self.inputs_file.write_text(json.dumps({"spotify": self.spotify, "films": self.films, "silence": self.silence}))
+        self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
             json.dumps({"announced": self.announced, "label": self.label, "sessions": sessions})
@@ -516,13 +514,12 @@ class Probe:
             self.clear()
         elif path == "/api/control" and self.router:
             self.router.control(values.get("action"))
-        elif path == "/api/inputs" and self.router and any(type(values.get(k)) is bool for k in ("spotify", "films", "silence")):
+        elif path == "/api/inputs" and self.router and any(type(values.get(k)) is bool for k in ("films", "silence")):
             with self.lock:
-                for k in ("spotify", "films", "silence"):
+                for k in ("films", "silence"):
                     if type(values.get(k)) is bool:
                         setattr(self, k, values[k])
                 self.save()
-            self.services.switch("spotify", self.spotify)
             self.ear.switch(self.films)
         else:
             return False
@@ -553,7 +550,7 @@ class Probe:
                 "label": self.label,
                 "relay": bool(self.router),
                 "sender": SENDER,
-                "spotify": self.spotify,
+                "spotify": self.router and "spotify" in self.router.sources and self.router.sources["spotify"].status(),
                 "caldera": bool(self.router and "caldera" in self.router.sources and self.router.sources["caldera"].address),
                 "films": self.ear.state(),
                 "silence": self.silence,
@@ -695,7 +692,6 @@ class Services:
         *BUS,
         ("nqptp", ["nqptp"]),
         ("shairport", ["shairport-sync", "-v"]),
-        ("spotify", ["go-librespot", "--config_dir", str(DATA_DIR / "spotify")]),
     ]
 
     def __init__(self, probe, commands=COMMANDS):
@@ -704,7 +700,6 @@ class Services:
         self.processes = {}
         self.stopping = False
         self.conflict = False
-        self.off = set() if getattr(probe, "spotify", False) else {"spotify"}
 
     def start(self):
         for name, command in self.commands:
@@ -713,9 +708,6 @@ class Services:
 
     def run(self, name, command):
         while not self.stopping:
-            if name in self.off:
-                time.sleep(0.5)
-                continue
             if name == "avahi":
                 Path("/run/avahi-daemon/pid").unlink(missing_ok=True)
             process = subprocess.Popen(
@@ -728,17 +720,9 @@ class Services:
                     self.conflict = True
                     self.probe.add_log("probe", CONFLICT_HELP)
             code = process.wait()
-            if not self.stopping and name not in self.off:
+            if not self.stopping:
                 self.probe.add_log(name, f"stopped with code {code}, restarting in 3 s")
                 time.sleep(3)
-
-    def switch(self, name, on):
-        if on:
-            self.off.discard(name)
-        elif name not in self.off:
-            self.off.add(name)
-            if name in self.processes:
-                self.processes[name].terminate()
 
     def stop(self):
         self.stopping = True
@@ -760,10 +744,7 @@ def main():
         probe.ear.switch(probe.films)
         probe.forwarder.start("/run/probe/audio")
         probe.add_log("probe", f"relaying to the sender {SENDER}")
-        spotify = inputs.Spotify(probe.router, RUN_DIR)
-        (DATA_DIR / "spotify").mkdir(exist_ok=True)
-        (DATA_DIR / "spotify" / "config.yml").write_text(spotify.config(SPOTIFY_NAME))
-        spotify.start()
+        inputs.Spotify(probe.router).start()
         inputs.Caldera(probe.router).start()
         probe.forwarder.on_command = probe.router.control
         threading.Thread(target=probe.router.announce, daemon=True).start()

@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>airplay-router-spotify</Name>
+  <Repository>ghcr.io/gregbny/airplay-router:spotify-dev</Repository>
+  <Registry>https://github.com/gregbny/airplay-router/pkgs/container/airplay-router</Registry>
+  <Network>br0</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/gregbny/airplay-router/issues</Support>
+  <Project>https://github.com/gregbny/airplay-router</Project>
+  <Overview>Optional: Spotify Soloist, Spotify's own player without a screen, heard through airplay-router. It is downloaded from Spotify at the first start and renewed by itself. Its page then helps to enter the key of a Premium account.</Overview>
+  <Category>MediaServer:Music</Category>
+  <WebUI>http://[IP]:[PORT:8091]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/gregbny/airplay-router/dev/unraid/airplay-router-spotify.xml</TemplateURL>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <Config Name="Router address" Target="ROUTER" Default="" Mode="" Description="IP address of the airplay-router container (the receiver, not the sender)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Speaker name" Target="PLAYER_NAME" Default="Maison" Mode="" Description="Name shown in Spotify." Type="Variable" Display="always" Required="true" Mask="false">Maison</Config>
+  <Config Name="Web UI port" Target="PORT" Default="8091" Mode="" Description="Port of the page that helps to enter the key." Type="Variable" Display="advanced" Required="true" Mask="false">8091</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/airplay-router-spotify" Mode="rw" Description="Soloist itself, the key, the Spotify session and up to 1 GB of music kept. Whoever reads this folder can use them." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/airplay-router-spotify</Config>
+</Container>

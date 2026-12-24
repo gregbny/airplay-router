@@ -45,7 +45,7 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:2
     <section>
       <h2 data-t="sources"></h2>
       <p class="source">✓ AirPlay</p>
-      <label class="source"><input type="checkbox" id="spotify"><span data-t="spotify"></span></label>
+      <p class="source" id="spotify"></p>
       <p class="source" id="caldera"></p>
       <p class="soft" data-t="sourcesHelp"></p>
       <label class="source"><input type="checkbox" id="silence"><span data-t="silence"></span></label>
@@ -93,7 +93,7 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:2
 const T = {
   en: { title:"How far ahead does the audio arrive?", intro:"This test speaker plays nothing. Choose it as the AirPlay output:",
     titleRelay:"What comes in", introRelay:"Choose this output in your app:", previous:"Previous", play_pause:"Play / pause", next:"Next",
-    sources:"Sources", spotify:"Spotify Connect (Premium)", calderaOn:"✓ Caldera connected", calderaOff:"– Caldera (Plex): its container isn't connected",
+    sources:"Sources", spotifyStates:{ off:"– Spotify: its container isn't connected", key:"– Spotify: a key is missing", login:"– Spotify: choose the speaker in its app once", ready:"✓ Spotify connected" }, setUp:"Set up", calderaOn:"✓ Caldera connected", calderaOff:"– Caldera (Plex): its container isn't connected",
     sourcesHelp:"The last one that starts is heard, the others are paused. Only AirPlay keeps the picture in sync.", speakers:"Speakers, sound and profiles", silence:"Guess the pause from the silence (trial)",
     silenceHelp:"For an app that doesn't say that it pauses. A sudden stop in the music may be taken for a pause: about 2 seconds of sound are then lost.", measure:"AirPlay measurements",
     nothing:"Nothing is playing.", untitled:"Sound without a title", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
@@ -112,7 +112,7 @@ const T = {
     bad:"Not enough lead: the picture would be early.", says:"announced", offline:"The container doesn't answer." },
   fr: { title:"Avec quelle avance le son arrive-t-il ?", intro:"Cette enceinte de test ne joue aucun son. Choisis-la comme sortie AirPlay :",
     titleRelay:"Ce qui entre", introRelay:"Choisis cette sortie dans ton app :", previous:"Précédent", play_pause:"Lecture / pause", next:"Suivant",
-    sources:"Sources", spotify:"Spotify Connect (Premium)", calderaOn:"✓ Caldera connecté", calderaOff:"– Caldera (Plex) : son conteneur n'est pas connecté",
+    sources:"Sources", spotifyStates:{ off:"– Spotify : son conteneur n'est pas connecté", key:"– Spotify : il manque la clé", login:"– Spotify : choisis une fois l'enceinte dans son app", ready:"✓ Spotify connecté" }, setUp:"Régler", calderaOn:"✓ Caldera connecté", calderaOff:"– Caldera (Plex) : son conteneur n'est pas connecté",
     sourcesHelp:"La dernière lancée s'entend, les autres sont mises en pause. Seul AirPlay garde l'image et le son synchro.", speakers:"Enceintes, son et profils", silence:"Deviner la pause au silence (essai)",
     silenceHelp:"Pour une app qui ne dit pas qu'elle se met en pause. Un arrêt net dans la musique peut être pris pour une pause : environ 2 secondes de son sont alors perdues.", measure:"Mesures AirPlay",
     nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
@@ -148,7 +148,6 @@ for (const v of [0, 300, 500, 1000, 2000]) {
 $("label").onchange = () => post("/api/settings", { label:$("label").value });
 document.querySelectorAll("#controls button").forEach(b => b.ariaLabel = b.title = t[b.dataset.a]);
 document.querySelectorAll("#controls button").forEach(b => b.onclick = () => post("/api/control", { action:b.dataset.a }));
-$("spotify").onchange = () => post("/api/inputs", { spotify:$("spotify").checked });
 $("silence").onchange = () => post("/api/inputs", { silence:$("silence").checked });
 $("listen").onchange = () => post("/api/inputs", { films:$("listen").checked });
 $("clear").onclick = () => confirm(t.confirm) && post("/api/clear", {});
@@ -182,6 +181,18 @@ function showFilms(f) {
     return p;
   }));
 }
+let spotifyShown = null;
+function showSpotify(now) {
+  const key = JSON.stringify(now);
+  if (key == spotifyShown) return;  // the link stays the same while it is touched
+  spotifyShown = key;
+  $("spotify").replaceChildren(t.spotifyStates[now ? now.step || "key" : "off"]);
+  if (now && now.step != "ready") {
+    const a = document.createElement("a");
+    a.className = "button"; a.href = now.page; a.target = "_blank"; a.textContent = t.setUp;
+    $("spotify").append(a);
+  }
+}
 let relay = null;
 function showRelay(s) {
   if (relay !== s.relay) {  // at the first answer
@@ -197,7 +208,7 @@ function showRelay(s) {
   $("controls").hidden = !on;
   if (p.artwork && $("art").getAttribute("src") != p.artwork) $("art").src = p.artwork;
   $("art").hidden = !p.artwork;
-  $("spotify").checked = s.spotify; $("silence").checked = s.silence;
+  showSpotify(s.spotify); $("silence").checked = s.silence;
   showFilms(s.films);
   $("caldera").textContent = s.caldera ? t.calderaOn : t.calderaOff;
   $("speakers").href = s.sender.includes(":") ? `http://${s.sender}/` : `http://${s.sender}:8091/`;

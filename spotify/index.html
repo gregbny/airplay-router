@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spotify</title>
+<style>
+:root { color-scheme: light dark; --bg:#f5f5f7; --card:#fff; --text:#1d1d1f; --soft:#6e6e73; --line:#d2d2d7; --good:#1a7f37; --bad:#cf222e; --accent:#0066cc; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111; --card:#1d1d1f; --text:#f5f5f7; --soft:#a1a1a6; --line:#3a3a3c; --good:#3fb950; --bad:#ff7b72; --accent:#4da3ff; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:17px/1.45 -apple-system,system-ui,sans-serif; }
+main { max-width:560px; margin:auto; padding:24px 16px 60px; }
+h1 { font-size:26px; margin:0 0 6px; } h2 { font-size:18px; margin:0 0 8px; }
+p { margin:0 0 12px; } .soft { color:var(--soft); font-size:15px; } .bad { color:var(--bad); } .good { color:var(--good); }
+section { background:var(--card); border-radius:14px; padding:18px 16px; margin-top:14px; }
+[hidden] { display:none !important; }
+label { display:block; font-weight:600; margin-bottom:6px; }
+input { width:100%; font:inherit; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:inherit; margin-bottom:12px; }
+button, .button { display:block; width:100%; min-height:48px; font:inherit; font-weight:600; padding:12px; border:1px solid var(--accent); border-radius:10px;
+  background:var(--accent); color:#fff; text-align:center; text-decoration:none; cursor:pointer; }
+@media (prefers-color-scheme: dark) { button, .button { color:#111; } }
+button.plain { background:none; color:var(--accent); } button:disabled { opacity:.5; }
+</style>
+</head>
+<body>
+<main>
+  <h1 data-t="title"></h1>
+  <p id="status" role="status"></p>
+  <div id="key" hidden>
+    <section><h2 data-t="one"></h2><p data-t="oneText"></p>
+      <a class="button" href="https://developer.spotify.com/dashboard/soloist" target="_blank" rel="noreferrer" data-t="open"></a></section>
+    <section><h2 data-t="two"></h2>
+      <form id="form"><label for="value" data-t="label"></label>
+        <input id="value" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+        <p id="error" class="bad" role="alert" hidden></p>
+        <button data-t="save"></button></form>
+      <p class="soft" style="margin:12px 0 0" data-t="stays"></p></section>
+  </div>
+  <section id="login" hidden><h2 data-t="three"></h2><p id="choose"></p><p class="soft" data-t="wifi"></p></section>
+  <section id="ready" hidden><h2 class="good" data-t="done"></h2><p id="use" style="margin:0"></p></section>
+  <p style="margin-top:14px"><button class="plain" id="change" hidden data-t="change"></button></p>
+</main>
+<script>
+const T = {
+  en: { title:"Spotify at home", one:"1. Create the key", oneText:"Sign in to Spotify with a Premium account, create the key, copy it, then come back here.",
+    open:"Open Spotify's page", two:"2. Paste it here", label:"Key", save:"Save", stays:"The key stays on the home server. It is only for the person who created it. It isn't the password.",
+    three:"3. Choose the speaker", choose:n => `In the Spotify app, touch the devices icon and choose “${n}”. This page changes by itself.`,
+    wifi:"The phone must be on the home Wi-Fi.", done:"It's ready", use:n => `Choose “${n}” in Spotify whenever you like. There is nothing more to do here.`,
+    change:"Enter another key", errors:{ key:"This doesn't look like a key. Copy it again, in full.", early:"The player is still being installed. Try again in a minute." },
+    install:"The player is being installed…", offline:"The server doesn't answer." },
+  fr: { title:"Spotify à la maison", one:"1. Crée la clé", oneText:"Connecte-toi à Spotify avec un compte Premium, crée la clé, copie-la, puis reviens ici.",
+    open:"Ouvrir la page de Spotify", two:"2. Colle-la ici", label:"Clé", save:"Enregistrer", stays:"La clé reste sur le serveur de la maison. Elle est réservée à la personne qui l'a créée. Ce n'est pas le mot de passe.",
+    three:"3. Choisis l'enceinte", choose:n => `Dans l'app Spotify, touche l'icône des appareils et choisis « ${n} ». Cette page change toute seule.`,
+    wifi:"Le téléphone doit être sur le Wi-Fi de la maison.", done:"C'est prêt", use:n => `Choisis « ${n} » dans Spotify quand tu veux. Il n'y a plus rien à faire ici.`,
+    change:"Mettre une autre clé", errors:{ key:"Ça ne ressemble pas à une clé. Copie-la de nouveau, en entier.", early:"Le lecteur est encore en cours d'installation. Réessaie dans une minute." },
+    install:"Le lecteur s'installe…", offline:"Le serveur ne répond pas." },
+};
+const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ = id => document.getElementById(id);
+document.documentElement.lang = lang;
+document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
+let again = false;
+function show(s) {
+  const step = again ? "key" : s.step;
+  for (const id of ["key", "login", "ready"]) $(id).hidden = id != step;
+  $("change").hidden = step == "key";
+  $("choose").textContent = t.choose(s.name); $("use").textContent = t.use(s.name);
+  $("status").textContent = s.installed ? "" : t.install;
+}
+$("change").onclick = () => { again = true; refresh(); };
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const button = e.target.querySelector("button");
+  button.disabled = true; $("error").hidden = true;
+  try {
+    const r = await fetch("/api/key", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ key:$("value").value }) });
+    const s = await r.json();
+    if (r.ok) { $("value").value = ""; again = false; show(s); scrollTo(0, 0); }
+    else { $("error").textContent = t.errors[s.error] || t.errors.key; $("error").hidden = false; }
+  } catch { $("error").textContent = t.offline; $("error").hidden = false; }
+  button.disabled = false;
+};
+async function refresh() {
+  try { show(await (await fetch("/api/state")).json()); } catch { $("status").textContent = t.offline; }
+}
+setInterval(refresh, 2000); refresh();
+</script>
+</body>
+</html>

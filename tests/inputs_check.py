@@ -5,7 +5,7 @@ import time
 import urllib.parse
 import urllib.request
 
-PROBE, SENDER = "http://localhost:8091", "http://localhost:8092"
+PROBE, SENDER, SPOTIFY = "http://localhost:8091", "http://localhost:8092", "http://localhost:8093"
 
 
 def ask(url, body=None):
@@ -14,8 +14,8 @@ def ask(url, body=None):
         return json.loads(response.read())
 
 
-def docker(name, *command, detach=False):
-    done = subprocess.run(["docker", "exec", *(["-d"] if detach else []), name, *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def docker(name, *command):
+    done = subprocess.run(["docker", "exec", name, *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return done.stdout
 
 
@@ -36,9 +36,9 @@ def wait(what, check, seconds=30):
     raise SystemExit(f"timeout: {what}")
 
 
-def spotify(path, post=False):
-    code = f"import urllib.request as u; print(u.urlopen(u.Request('http://127.0.0.1:3678{path}', {b'{}' if post else None!r}), timeout=4).read().decode())"
-    return docker("probe", "python3", "-c", code)
+def spotify(path):
+    """What the phone does, and the orders received."""
+    return docker("spotify", "python3", "-c", f"import urllib.request as u; print(u.urlopen('http://127.0.0.1:9091{path}', timeout=4).read().decode())")
 
 
 def speakers():
@@ -68,27 +68,29 @@ def steady(found, apart=3000):
     assert errors and max(errors) < 5, "the speakers are not in sync"
 
 
-# The real go-librespot: it starts when asked, tells its volume and can be found
+# The real Soloist: installed, then given a key, it waits for a phone
 wait("receiver", lambda: ask(PROBE + "/api/state")["relay"])
 assert ask(PROBE + "/api/now") == {"state": "idle"}
-ask(PROBE + "/api/inputs", {"spotify": True})
-wait("go-librespot answers", lambda: '"value":25' in spotify("/player/volume").replace(" ", ""))
-print("\n".join(l for l in logs("probe").splitlines() if l.startswith("spotify:")), flush=True)
-wait("go-librespot is announced", lambda: "zeroconf" in logs("probe").lower())
-ask(PROBE + "/api/inputs", {"spotify": False})
-wait("go-librespot stops", lambda: "refused" in spotify("/player/volume"))
+wait("Soloist is installed", lambda: ask(SPOTIFY + "/api/state") == {"step": "key", "name": "Test", "installed": True}, 60)
+assert ask(PROBE + "/api/state")["spotify"]["step"] == "key"
+ask(SPOTIFY + "/api/key", {"key": "made-up-for-the-tests"})
+wait("Soloist waits for a phone", lambda: "5353" in docker("spotify", "python3", "-c", "print([int(l.split()[1].split(':')[1], 16) for l in open('/proc/net/udp').readlines()[1:]])"))
+wait("the next step is told", lambda: ask(PROBE + "/api/state")["spotify"]["step"] == "login")
+time.sleep(3)
+print(logs("spotify"), flush=True)
+assert logs("spotify").count("Soloist stopped") == 0 and "made-up-for-the-tests" not in logs("spotify")
+docker("spotify", "sh", "-c", "rm /data/app/soloist; install -m 755 /fake_soloist.py /data/app/soloist; kill $(pidof soloist)")
+wait("the stand-in", lambda: ask(PROBE + "/api/state")["spotify"]["step"] == "ready")
 
 wait("speakers", lambda: {"Room", "Other"} <= set(speakers()))
 for name in ("Room", "Other"):
     ask(SENDER + "/api/speaker", {"id": speakers()[name]["id"], "selected": True})
 ask(SENDER + "/api/speaker", {"id": speakers()["Room"]["id"], "buffered": True})
-docker("probe", "sh", "-c", "PIPE=/run/probe/spotify exec python3 /fake_spotify.py", detach=True)
-wait("events", lambda: spotify("/test/orders").strip() == "[]")
 time.sleep(4)
 
 print("Spotify starts", flush=True)
 listening = Listening(17)
-spotify("/player/play", post=True)
+spotify("/play")
 found = listening.heard()
 steady(found)
 assert all(3900 < one["peaks"][0] <= 4000 for one in found.values()), "the sound was changed on the way"
@@ -156,7 +158,7 @@ player("playback/playMedia", key="/library/metadata/1", containerKey="/playQueue
        machineIdentifier="0123456789abcdef0123456789abcdef01234567", protocol="http", address="127.0.0.1", port=32400)
 now = wait("Caldera is heard", lambda: (n := ask(PROBE + "/api/now")).get("title") == "Song 1" and n)
 assert (now["source"], now["state"], now["artist"], now["album"]) == ("caldera", "playing", "Someone", "Album"), now
-wait("Spotify is paused", lambda: "pause" in json.loads(spotify("/test/orders"))[-2:])
+wait("Spotify is paused", lambda: "pause" in json.loads(spotify("/orders"))[-2:])
 with urllib.request.urlopen(PROBE + now["artwork"], timeout=5) as response:
     assert response.read(4)[:3] in (b"\x89PN", b"\xff\xd8\xff")
 time.sleep(3)
@@ -212,7 +214,7 @@ steady(Listening(12).heard())
 print(docker("caldera", "sh", "-c", "ps -eo rss,pcpu,args | grep '[a]pp-\\|[p]lex_music'"), flush=True)
 
 print("Spotify takes it back", flush=True)
-spotify("/player/resume", post=True)
+spotify("/resume")
 wait("Spotify is heard", lambda: ask(PROBE + "/api/now")["source"] == "spotify")
 wait("Caldera is paused", lambda: 'state="paused"' in player("timeline/poll", wait=0))
 

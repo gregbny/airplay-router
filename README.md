@@ -89,11 +89,20 @@ A **profile** keeps the chosen speakers with all their settings, delays included
 For music only: these streams are not in sync with a picture. The last source that starts is heard, and the
 others are asked to pause. Volume, pause, titles and buttons go through the same way as AirPlay's.
 
-**Spotify** (Premium): tick **Spotify Connect** on the receiver's page, then choose the speaker in the Spotify
-app on the same network. It is [go-librespot](https://github.com/devgianlu/go-librespot), an unofficial
-client. `SPOTIFY_NAME` changes its name, which is the speaker's by default.
+**Spotify**: a third container, optional, with its own IP address (template `airplay-router-spotify`). It runs
+[Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own player without a screen, which it
+downloads from Spotify at its first start: it is not in the image. In **Router address**, put the IP address of
+airplay-router. Then, on the phone of the person who has the Premium account:
 
-**[Caldera Music](https://caldera.homes)**, a player for the music of a Plex server: a third container, optional,
+1. Open the container's page, `http://<its IP address>:8091`. It leads to Spotify's site, where that person creates
+   a key, and to the field where to paste it.
+2. In the Spotify app, on the same network, choose the speaker. The page says when it is ready.
+
+The key and the session stay in the container's data folder: whoever can read it can use them. Spotify's builds stop
+working after 90 days, so the container gets a new one by itself after 30, when no music plays. Not tested yet
+with a real account.
+
+**[Caldera Music](https://caldera.homes)**, a player for the music of a Plex server: another container, optional,
 with its own IP address (template `airplay-router-caldera`). It downloads Caldera from its author at its first
 start, it is not in the image. In **Router address**, put the IP address of airplay-router. Then open the
 container's log: scan the QR code, or type the code on <https://plex.tv/link>. The player appears in the Plex
@@ -189,10 +198,12 @@ For the calibration, the patch replaces the silence sent to each speaker with th
 `probe/calibration.mjs` finds them in the microphone's sound with a matched filter.
 
 For the other sources, `probe/inputs.py` reads their audio at the pace of the music, gives it play times, and
-chooses which source is relayed. go-librespot writes to a pipe. Caldera plays on an ALSA device that is a
-pipe too (`caldera/asound.conf`), and `caldera/run.py` sends it to the receiver's port 8093.
+chooses which source is relayed. Caldera plays on an ALSA device that is a
+pipe (`caldera/asound.conf`), and `caldera/run.py` sends it to the receiver's port 8093. Soloist plays through
+PulseAudio into a pipe too. `spotify/run.py` sends it to port 8094, with what Soloist's local WebSocket says; the orders
+go back the same way, so that this WebSocket, which has no password, is never open to the network.
 
-Tests: `test_probe.py`, `test_relay.py` and `test_inputs.py` with Python, `test_calibration.mjs` with node, all in `tests/` (no network).
+Tests: `test_probe.py`, `test_relay.py`, `test_inputs.py` and `test_spotify.py` with Python, `test_calibration.mjs` with node, all in `tests/` (no network).
 `tests/inputs.sh` plays the other sources, with stand-ins for Spotify, and for the Plex server of a real Caldera. `tests/stream.sh`
 streams from OwnTone to the image on a private Docker network, and compares the play times of a
 speaker behind the relay with those of a speaker that gets the same stream directly: the CI refuses
@@ -201,4 +212,3 @@ to publish the image if they differ by 5 ms or more.
 ## License
 
 [MIT](LICENSE). The patches apply to Shairport Sync and OwnTone, under their own licenses (OwnTone: GPL 2 or later).
-The image also contains go-librespot (GPL 3), built from its unmodified source at the commit in the Dockerfile.

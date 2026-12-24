@@ -1,10 +1,9 @@
 import base64
-import hashlib
+import importlib.util
 import json
 import os
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -50,6 +49,13 @@ class Source(inputs.Music):
 
     def order(self, action):
         self.orders.append(action)
+
+
+def load_run():
+    spec = importlib.util.spec_from_file_location("spotify_run", Path(__file__).parent.parent / "spotify/run.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def until(check, seconds=5):
@@ -193,47 +199,72 @@ class InputsTest(unittest.TestCase):
         until(lambda: len(self.forwarder.audio()) == 2)
         self.assertEqual(len(self.forwarder.audio()[1][2]), 1000)
 
-    def test_spotify_events(self):
-        spotify = inputs.Spotify(self.router, self.folder)
+    def test_spotify_says_what_it_plays(self):
+        spotify = inputs.Spotify(self.router, 0)
         did = []
         spotify.hold, spotify.skip, spotify.end = (lambda n=n: did.append(n) for n in ("hold", "skip", "end"))
-        spotify.event("metadata", {"name": "A", "artist_names": ["B", "C"], "album_name": "D", "duration": 9000, "position": 0})
-        for kind in ("will_play", "playing"):
-            spotify.event(kind, {})
-        self.assertEqual(did, ["skip"])
-        for kind in ("not_playing", "will_play", "playing"):  # the next track, by itself
-            spotify.event(kind, {})
-        self.assertEqual(did, ["skip"])
-        spotify.event("paused", {})
-        spotify.event("seek", {"position": 5000})
-        self.assertEqual(did, ["skip", "hold", "skip"])
-        self.assertEqual((spotify.now()["artist"], spotify.now()["position_ms"], spotify.now()["state"]), ("B, C", 5000, "paused"))
+        now = {"state": "playing", "track": {"title": "A", "artist": "B, C"}, "position_ms": 0, "serial": 5, "volume": 25}
         self.router.active = "spotify"
-        spotify.event("volume", {"value": 32, "max": 64})
-        self.assertEqual(self.forwarder.controls()[-1], {"volume": 50})
+        spotify.tell(now)
+        spotify.tell({**now, "track": {"title": "D"}})  # the next track, by itself
+        self.assertEqual((did, spotify.volume, self.forwarder.controls()[-1]), ([], 25, {"volume": 25}))
+        spotify.tell({**now, "position_ms": 5000, "serial": 6})
+        spotify.tell({**now, "state": "paused", "position_ms": 5000, "serial": 6, "volume": 50})
+        self.assertEqual((did, self.forwarder.controls()[-1]), (["skip", "hold"], {"volume": 50}))
+        self.assertEqual((spotify.now()["artist"], spotify.now()["position_ms"], spotify.now()["state"]), ("B, C", 5000, "paused"))
+        spotify.tell({"state": "stopped", "track": {}, "serial": 6})
+        self.assertEqual((did[-1], spotify.now(), spotify.status()), ("end", None, None))
 
-    def test_websocket(self):
-        server = socket.create_server(("127.0.0.1", 0))
-        got = []
+    def test_spotify_from_its_container(self):
+        """The real two connections of spotify/run.py: the sound, a pause, a skip, the orders, another start."""
+        run = load_run()
+        self.router.awake_until = time.monotonic_ns() + 10**12
+        spotify = inputs.Spotify(self.router, 0)
+        spotify.start()
+        run.ROUTER, run.ROUTER_PORT, run.log = "127.0.0.1", str(spotify.port), lambda *_: None
+        run.KEY_SAVED = self.folder / "key-saved"
+        player, orders = run.Player(), []
+        player.order = orders.append
+        read, write = os.pipe()
+        threading.Thread(target=run.keep, args=(run.forward, b"SOUND", read, player), daemon=True).start()
+        threading.Thread(target=run.keep, args=(run.tell, b"STATE", player), daemon=True).start()
+        until(lambda: spotify.link)
+        self.assertEqual(spotify.status(), {"step": "key", "page": "http://127.0.0.1:8091/"})
+        size = run.CHUNK
 
-        def serve():
-            connection, _ = server.accept()
-            with connection:
-                request = connection.recv(4096).decode()
-                key = request.split("Sec-WebSocket-Key: ")[1].split("\r\n")[0]
-                accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
-                connection.sendall(f"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
-                long = b"x" * 70000
-                for frame in (b"\x81\x02hi", b"\x89\x01p", b"\x01\x01a", b"\x80\x01b", b"\x81\x7f" + struct.pack("!Q", len(long)) + long, b"\x88\x00"):
-                    connection.sendall(frame)
-                got.append(connection.recv(100))
+        def item(uri):
+            return {"uri": uri, "decorations": {"identity": {"name": uri}, "playback": {"duration_ms": 200000}}}
 
-        threading.Thread(target=serve, daemon=True).start()
-        messages = list(inputs.websocket("127.0.0.1", server.getsockname()[1], "/events"))
-        server.close()
-        self.assertEqual([m and m[:3] for m in messages], [None, "hi", "ab", "xxx"])
-        until(lambda: got)
-        self.assertEqual((got[0][:2], got[0][6] ^ got[0][2]), (b"\x8a\x81", ord("p")))
+        player.event({"type": "playback_state", "is_active": True, "status": "playing", "volume": 30, "item": item("one"),
+                      "position": {"position_ms": 0, "speed": 1.0}})
+        until(lambda: spotify.now())
+        self.assertEqual((spotify.now()["title"], spotify.volume, spotify.status()["step"]), ("one", 30, "ready"))
+        os.write(write, b"\1" * (30 * size))  # 240 ms
+        until(lambda: len(self.forwarder.audio()) == 30)
+        player.event({"type": "playback_changed", "status": "paused"})
+        until(lambda: spotify.paused)
+        os.write(write, b"\2" * (4 * size))  # was on its way: kept for after the pause
+        player.event({"type": "playback_changed", "status": "playing"})
+        until(lambda: self.forwarder.audio()[-1][2][:1] == b"\2")
+        os.write(write, b"\3" * (3 * size))
+        player.event({"type": "track_changed", "item": item("two")})  # chosen: what waits is dropped
+        until(lambda: spotify.now()["title"] == "two")
+        time.sleep(0.3)
+        before = len(self.forwarder.audio())
+        os.write(write, b"\4" * (3 * size))
+        until(lambda: len(self.forwarder.audio()) == before + 3)
+        self.assertEqual({body[0] for *_, body in self.forwarder.audio()[before:]}, {4})
+        self.assertIn({"cut": True}, [{"cut": True} for r in self.forwarder.controls() if "cut" in r])
+        spotify.control("next")
+        spotify.set_volume(12)
+        until(lambda: len(orders) == 2)
+        self.assertEqual(orders, [{"command": "next"}, {"command": "set_volume", "volume": 12}])
+        player.event({"type": "device_changed", "is_active": False})  # taken over by the phone
+        until(lambda: spotify.now() is None)
+        before = len(self.forwarder.audio())
+        os.write(write, bytes(10 * size))
+        time.sleep(0.3)
+        self.assertEqual(len(self.forwarder.audio()), before)  # its silence doesn't hold the speakers
 
     def test_caldera_timeline(self):
         caldera = inputs.Caldera(self.router, 0)

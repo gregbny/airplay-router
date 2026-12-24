@@ -1,4 +1,4 @@
-"""Other ways in than AirPlay, for music: Spotify Connect and Caldera, a player for Plex.
+"""Other ways in than AirPlay, for music: Spotify and Caldera, a player for Plex, each in its own container.
 
 `Router` lets one source at a time reach the sender's container: the last one that started. While only
 AirPlay is used, everything goes through as if it wasn't there.
@@ -33,7 +33,7 @@ START_LEAD_NS = 2_500_000_000  # speakers that were released need this to connec
 NS = 1_000_000_000
 LIGHT_PICTURE = 300_000  # bytes
 MAX_PICTURE = 600_000  # bytes, in one record of the relay once in base64
-CALDERA_PORT = 8093  # where the caldera container sends its audio
+CALDERA_PORT, SPOTIFY_PORT = 8093, 8094  # where their containers send their audio
 CONTROLS = ("play", "pause", "play_pause", "next", "previous")
 
 
@@ -495,165 +495,23 @@ def ask(url, body=None, headers=None, timeout=4):
         return response.read()
 
 
-def websocket(host, port, path):
-    """The text messages of a WebSocket (RFC 6455), until the other side closes it."""
-    with socket.create_connection((host, port), timeout=5) as connection:
-        key = base64.b64encode(os.urandom(16)).decode()
-        connection.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                           f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
-        stream = connection.makefile("rb")
-        if b" 101 " not in stream.readline():
-            raise OSError("not a WebSocket")
-        while stream.readline() not in (b"\r\n", b""):
-            pass
-        connection.settimeout(None)
-        yield None  # connected
-        message = b""
-        while len(head := stream.read(2)) == 2:
-            final, code, size = head[0] & 128, head[0] & 15, head[1] & 127
-            if size > 125:
-                size = struct.unpack("!H" if size == 126 else "!Q", stream.read(2 if size == 126 else 8))[0]
-            if size > 1 << 22:
-                raise OSError("message too long")
-            body = stream.read(size)
-            if code == 8:
-                return
-            if code == 9 and size < 126:  # ping: the same back, masked as a client must
-                mask = os.urandom(4)
-                connection.sendall(bytes([0x8A, 0x80 | size]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(body)))
-            elif code in (0, 1, 2):
-                message += body
-                if final:
-                    yield message.decode("utf-8", "replace")
-                    message = b""
+class Remote(Music):
+    """A player in its own container, which sends its sound here. It goes on with silence in its pauses."""
 
-
-class Spotify(Music):
-    """Spotify Connect, by go-librespot: it writes its audio to a pipe and tells what it does."""
-
-    name = "spotify"
-    API = ("127.0.0.1", 3678)
-    PIPE_BYTES = 16384  # 93 ms: what is left of the previous track after a skip
-    BLOCK_BYTES = 8192  # go-librespot was waiting to write it
-
-    def __init__(self, router, run_dir):
-        super().__init__(router)
-        self.pipe = run_dir / "spotify"
-        self.skipping = self.ended = False
-
-    def config(self, name):
-        """config.yml: JSON is YAML too."""
-        return json.dumps({
-            "device_name": name, "device_type": "speaker", "bitrate": 320, "log_level": "info",
-            "log_disable_timestamp": True, "audio_backend": "pipe", "audio_output_pipe": str(self.pipe),
-            "audio_output_pipe_format": "s16le", "external_volume": True, "volume_steps": 100, "initial_volume": 25,
-            "zeroconf_enabled": True, "zeroconf_backend": "avahi",
-            "credentials": {"type": "zeroconf", "zeroconf": {"persist_credentials": True}},
-            "server": {"enabled": True, "address": self.API[0], "port": self.API[1]}}, indent=1)
-
-    def start(self):
-        if not self.pipe.exists():
-            os.mkfifo(self.pipe, 0o600)
-        fd = os.open(self.pipe, os.O_RDWR)  # read and write: never an end of file
-        if hasattr(fcntl, "F_SETPIPE_SZ"):
-            fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, self.PIPE_BYTES)
-        threading.Thread(target=self.read, args=(fd,), daemon=True).start()
-        threading.Thread(target=self.watch, daemon=True).start()
-
-    def discard(self, fd, rest):
-        super().discard(fd, rest)
-        left = self.BLOCK_BYTES
-        while left and select.select([fd], [], [], 0.05)[0]:
-            left -= len(os.read(fd, left))
-        return b""
-
-    def watch(self):
-        while True:
-            try:
-                for message in websocket(*self.API, "/events"):
-                    if message is None:
-                        self.volume = json.loads(ask(self.url("volume")))["value"]
-                        continue
-                    message = json.loads(message)
-                    self.event(message["type"], message.get("data") or {})
-            except (OSError, ValueError, KeyError) as error:
-                if not isinstance(error, ConnectionRefusedError):  # not started, or not yet
-                    self.router.log("spotify", f"events lost: {error!r}")
-            if self.playing or self.paused:
-                self.go()
-                self.end()
-            time.sleep(2)
-
-    def event(self, kind, data):
-        if kind == "volume":
-            self.volume = round(data["value"] * 100 / (data["max"] or 100))
-            self.router.volume(self.name, self.volume)
-        elif kind == "metadata":
-            self.set_track({"title": data.get("name"), "artist": ", ".join(data.get("artist_names") or []),
-                            "album": data.get("album_name"), "duration_ms": data.get("duration"),
-                            "artwork": data.get("album_cover_url")}, data.get("position") or 0)
-        elif kind == "not_playing":
-            self.ended = True  # the next track follows by itself: nothing to throw away
-        elif kind == "will_play":
-            self.skipping = not self.ended
-        elif kind == "seek":
-            self.set_position(data.get("position") or 0)
-            self.skip()
-        elif kind in ("playing", "paused"):
-            if self.skipping:
-                self.skip()
-            if kind == "playing" and not self.ended:
-                self.router.fresh.add(self.name)
-            self.skipping = self.ended = False
-            self.set_playing(kind == "playing")
-            self.go() if kind == "playing" else self.hold()
-        elif kind in ("stopped", "inactive"):
-            self.go()  # go-librespot may wait to write
-            self.end()
-            if kind == "inactive":
-                self.track = {}
-
-    def url(self, path):
-        return "http://{}:{}/player/{}".format(*self.API, path)
-
-    def control(self, action):
-        path = {"play": "resume", "play_pause": "playpause", "previous": "prev"}.get(action, action)
-        try:
-            ask(self.url(path), {})
-        except OSError as error:
-            self.router.log("spotify", f"{action} refused: {error}")
-
-    def set_volume(self, percent):
-        self.volume = percent
-        try:
-            ask(self.url("volume"), {"volume": percent})
-        except OSError:
-            pass  # not started
-
-
-class Caldera(Music):
-    """Caldera Music, in its own container (see caldera/): it sends its audio, and is asked what it plays."""
-
-    name = "caldera"
-    PLAYER_PORT = 32500
-    ARTWORK_PORT = 32501  # of run.py, in that container
+    PORT = 0
     JOIN_BYTES = 2 * relay.RATE * relay.FRAME
     KEPT_BYTES = 5 * relay.RATE * relay.FRAME  # in a pause: 1.3 s that were not heard, and the start of what follows
     SILENCE = bytes(64 * relay.FRAME)  # music has no such run of zeros, unless it is silent too
-    HEADERS = {"X-Plex-Client-Identifier": "airplay-router", "X-Plex-Device-Name": "airplay-router"}
 
-    def __init__(self, router, port=CALDERA_PORT):
+    def __init__(self, router, port=None):
         super().__init__(router)
-        self.port = port
+        self.port = self.PORT if port is None else port
         self.address = None
-        self.command = 0
         self.joining = 0  # bytes in which the silence of a pause is still to be found
         self.silent = False  # and it has begun
-        self.asked = threading.Event()  # an order was given: see at once what it changed
 
     def hold(self):
-        """Caldera plays silence in its pauses, and one from the phone is known half a second late: that silence
-        would be heard after the pause, between what was kept and the rest."""
+        """The pause may be known late: its silence would be heard after it, between what was kept and the rest."""
         if self.paused:
             return
         super().hold()
@@ -702,25 +560,160 @@ class Caldera(Music):
         server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
         server.bind(("", self.port))
         server.listen()
+        self.port = server.getsockname()[1]
         threading.Thread(target=self.accept, args=(server,), daemon=True).start()
-        threading.Thread(target=self.watch, daemon=True).start()
 
     def accept(self, server):
         while True:
             connection, (address, _) = server.accept()
-            self.router.log("caldera", f"connected from {address}")
-            self.address = address
-            try:
-                with connection:
-                    connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                    self.read(connection.fileno())
-            except OSError as error:
-                self.router.log("caldera", f"connection lost: {error}")
-            self.address = None
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            self.serve(connection, address)
+
+    def serve(self, connection, address):
+        raise NotImplementedError
+
+
+class Spotify(Remote):
+    """Spotify Soloist, in its own container (see spotify/). Two connections come from there: the sound, in pieces with
+    a serial, and what it plays, one JSON object per line, on which the orders go back."""
+
+    name = "spotify"
+    PORT = SPOTIFY_PORT
+    AUDIO = struct.Struct("!QI")  # serial, length
+
+    def __init__(self, router, port=None):
+        super().__init__(router, port)
+        self.serial = 0  # the sound of a lower one must not be heard any more
+        self.link = None
+        self.sending = threading.Lock()
+        self.told = {}
+
+    def status(self):
+        """For the page: what remains to be done, and where."""
+        return self.link and {"step": self.told.get("step"), "page": f"http://{self.address}:{self.told.get('port')}/"}
+
+    def serve(self, connection, address):
+        threading.Thread(target=self.talk, args=(connection, address), daemon=True).start()
+
+    def talk(self, connection, address):
+        try:
+            with connection, connection.makefile("rb") as stream:
+                kind = stream.readline(16)
+                if kind == b"SOUND\n":
+                    self.listen(stream)
+                elif kind == b"STATE\n":
+                    self.follow(connection, stream, address)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.router.log("spotify", f"connection lost: {error!r}")
+
+    def listen(self, stream):
+        while len(head := stream.read(self.AUDIO.size)) == self.AUDIO.size:
+            serial, size = self.AUDIO.unpack(head)
+            if size > 1 << 16 or size % relay.FRAME:
+                raise ValueError("not sound")
+            audio = stream.read(size)
+            self.jump(serial)
+            if serial == self.serial and len(audio) == size:
+                self.feed(audio)
+
+    def feed(self, audio, generation=None):
+        if not self.track and not loud(audio):  # stopped: its silence must not keep the speakers
+            time.sleep(duration(audio) / NS)
+        else:
+            super().feed(audio, generation)
+
+    def jump(self, serial):
+        with self.changed:
+            if serial > self.serial:
+                first, self.serial = not self.serial, serial
+                if not first:
+                    self.skip()
+
+    def follow(self, connection, stream, address):
+        self.address, self.link = address, connection
+        self.router.log("spotify", f"connected from {address}")
+        try:
+            for line in stream:
+                if self.link is connection:
+                    self.tell(json.loads(line))
+        finally:
+            if self.link is connection:  # not already another one
+                self.link = None
+                self.tell({"state": "stopped"})
+                self.router.log("spotify", "disconnected")
+
+    def tell(self, now):
+        self.told = now
+        self.jump(now.get("serial") or 0)
+        if now.get("volume") is not None and now["volume"] != self.volume:
+            self.volume = now["volume"]
+            self.router.volume(self.name, self.volume)
+        state = now["state"]
+        if state == "stopped":
+            if self.track:
+                self.track = {}
+                self.go()
+                self.end()
+            return
+        if now["track"] != self.track:
+            self.set_track(now["track"], now["position_ms"])
+        if state == "playing":
+            if not self.playing:
+                self.router.fresh.add(self.name)
+            self.set_playing(True)
             self.go()
-            self.end()
-            self.track = {}
-            self.router.log("caldera", "disconnected")
+        else:
+            self.set_playing(False)
+            self.hold()
+        self.set_position(now["position_ms"])
+
+    def send(self, **order):
+        with self.sending:
+            try:
+                if self.link:
+                    self.link.sendall(json.dumps(order).encode() + b"\n")
+            except OSError as error:
+                self.router.log("spotify", f"{order} can't be sent: {error}")
+
+    def control(self, action):
+        self.send(command=action)
+
+    def set_volume(self, percent):
+        self.volume = percent
+        self.send(command="set_volume", volume=percent)
+
+
+class Caldera(Remote):
+    """Caldera Music, in its own container (see caldera/): it sends its audio, and is asked what it plays."""
+
+    name = "caldera"
+    PLAYER_PORT = 32500
+    PORT = CALDERA_PORT
+    ARTWORK_PORT = 32501  # of run.py, in that container
+    HEADERS = {"X-Plex-Client-Identifier": "airplay-router", "X-Plex-Device-Name": "airplay-router"}
+
+    def __init__(self, router, port=None):
+        super().__init__(router, port)
+        self.command = 0
+        self.asked = threading.Event()  # an order was given: see at once what it changed
+
+    def start(self):
+        super().start()
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def serve(self, connection, address):
+        self.router.log("caldera", f"connected from {address}")
+        self.address = address
+        try:
+            with connection:
+                self.read(connection.fileno())
+        except OSError as error:
+            self.router.log("caldera", f"connection lost: {error}")
+        self.address = None
+        self.go()
+        self.end()
+        self.track = {}
+        self.router.log("caldera", "disconnected")
 
     def player(self, path, **values):
         self.command += 1

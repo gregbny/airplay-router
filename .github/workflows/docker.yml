@@ -21,6 +21,8 @@ jobs:
         timeout-minutes: 2
       - run: python3 tests/test_inputs.py
         timeout-minutes: 2
+      - run: python3 tests/test_spotify.py
+        timeout-minutes: 2
       - run: node tests/test_calibration.mjs
         timeout-minutes: 2
       - uses: docker/setup-buildx-action@v3
@@ -54,7 +56,14 @@ jobs:
           tags: airplay-router:caldera
           cache-from: type=gha,scope=caldera
           cache-to: type=gha,mode=max,scope=caldera
-      - run: tests/inputs.sh airplay-router:test airplay-router:caldera
+      - uses: docker/build-push-action@v6
+        with:
+          context: spotify
+          load: true
+          tags: airplay-router:spotify
+          cache-from: type=gha,scope=spotify
+          cache-to: type=gha,mode=max,scope=spotify
+      - run: tests/inputs.sh airplay-router:test airplay-router:caldera airplay-router:spotify
         timeout-minutes: 12
 
   films:
@@ -80,6 +89,7 @@ jobs:
       - run: |
           echo "version=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           echo "tag=${{ github.ref == 'refs/heads/dev' && 'dev' || 'latest' }}" >> "$GITHUB_OUTPUT"
+          echo "spotify=${{ github.ref == 'refs/heads/dev' && 'spotify-dev' || 'spotify' }}" >> "$GITHUB_OUTPUT"
           echo "caldera=${{ github.ref == 'refs/heads/dev' && 'caldera-dev' || 'caldera' }}" >> "$GITHUB_OUTPUT"
         id: version
       - uses: docker/setup-buildx-action@v3
@@ -105,3 +115,10 @@ jobs:
           tags: ghcr.io/${{ github.repository }}:${{ steps.version.outputs.caldera }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=caldera
+      - uses: docker/build-push-action@v6
+        with:
+          context: spotify
+          push: true
+          tags: ghcr.io/${{ github.repository }}:${{ steps.version.outputs.spotify }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=spotify
