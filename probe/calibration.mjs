@@ -155,7 +155,7 @@ export function compare(speakers, reference) {
     const delay = delays.length ? median(delays) : 0, agreeing = delays.filter(d => Math.abs(d - delay) <= AGREE);
     const doubt = one === ref ? 0 : Math.max(one.doubt, ref.doubt, ...agreeing.map(d => Math.abs(d - delay)));
     if (agreeing.length < ROUNDS) return { error: "unstable" };
-    if (doubt > DOUBT) return { error: "echo" };
+    if (doubt > DOUBT) return { error: "echo", delay: delay * 1000, doubt: doubt * 1000 };
     return { delay: delay * 1000, doubt: doubt * 1000, rounds: agreeing.length,
       level: one.level === null || ref.level === null ? null : one.level - ref.level };
   });

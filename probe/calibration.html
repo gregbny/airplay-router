@@ -58,7 +58,7 @@ const T = {
     isReference:"reference", late:"ms late", early:"ms early", same:"in time", sure:"sure within", set:"delay to set:", now:"now", out:"out of the setting's range",
     applying:"The speakers get their new delays…", few:"Choose 2 to 4 speakers on the speakers' page first.",
     silent:"Not heard. It is silent, too quiet, or the room is too noisy.", unstable:"The delay changes from one sweep to the next: not reliable. Try again.",
-    echo:"Too much echo to tell when its sound arrives. Move the microphone, away from walls and tables.", failed:"The measure failed: nothing to set.",
+    echo:"The microphone hears its echo better than the speaker itself. Raise the microphone to the height of your ears, with nothing between it and the speaker: a table is enough to hide it.", about:(delay, doubt) => `About ${delay}, give or take ${doubt} ms: not sure enough to set it.`, failed:"The measure failed: nothing to set.",
     lost:"The reference was not heard: no comparison.", mute:"The microphone gives no sound. Is it allowed in System Settings, Privacy, Microphone?",
     "stop the music first":"Stop the music first.", "OwnTone isn't ready":"The sender isn't ready, try again." },
   fr: { title:"Calibration", sub:"Régler un caisson de basses", back:"Enceintes", start:"Jouer les sons de test et écouter", stop:"Arrêter", apply:"Régler ces délais et réécouter",
@@ -79,7 +79,7 @@ const T = {
     isReference:"référence", late:"ms de retard", early:"ms d'avance", same:"synchro", sure:"sûr à", set:"délai à régler :", now:"actuel", out:"hors des limites du réglage",
     applying:"Les enceintes prennent leurs nouveaux délais…", few:"Choisis d'abord 2 à 4 enceintes sur la page des enceintes.",
     silent:"Pas entendue. Elle est muette, trop faible, ou la pièce est trop bruyante.", unstable:"Le délai change d'un son à l'autre : pas fiable. Réessaie.",
-    echo:"Trop d'écho pour savoir quand son son arrive. Déplace le micro, loin des murs et des tables.", failed:"La mesure a échoué : rien à régler.",
+    echo:"Le micro entend mieux son écho que l'enceinte elle-même. Monte le micro à hauteur d'oreille, sans rien entre lui et l'enceinte : une table suffit à la cacher.", about:(delay, doubt) => `Environ ${delay}, à ${doubt} ms près : pas assez sûr pour régler.`, failed:"La mesure a échoué : rien à régler.",
     lost:"La référence n'a pas été entendue : pas de comparaison.", mute:"Le micro ne donne aucun son. Est-il autorisé dans Réglages Système, Confidentialité, Micro ?",
     "stop the music first":"Arrête d'abord la musique.", "OwnTone isn't ready":"Le sender n'est pas prêt, réessaie." },
 };
@@ -114,7 +114,10 @@ function show() {
     const line = text => { const p = document.createElement("p"); p.textContent = text; div.append(p); };
     const one = compared?.[k];
     if (s.id == reference && one && !one.error) line(t.isReference);
-    else if (one?.error && !steady[k]?.delays) line(t[one.error == "reference" ? "lost" : one.error]);
+    else if (one?.error && !steady[k]?.delays) {
+      line(t[one.error == "reference" ? "lost" : one.error]);
+      if (one.error == "echo") line(t.about(`${number(Math.abs(one.delay))} ${one.delay > 0 ? t.late : t.early}`, number(Math.max(1, one.doubt), 0)));
+    }
     else if (one) {
       const delay = steady[k]?.middle ?? one.delay, set = correction(s.offset_ms, delay), usable = set >= -400 && set <= 1000;
       line([Math.abs(delay) < 0.3 ? t.same : `${number(Math.abs(delay))} ${delay > 0 ? t.late : t.early}`,
@@ -141,7 +144,7 @@ function show() {
 // For the sender's report
 function told() {
   const of = results => compare(results, speakers.findIndex(x => x.id == reference)).map((one, k) => `${speakers[k].name} (${number(speakers[k].offset_ms)}) `
-    + (one.error || `${number(one.delay)} ms ±${number(one.doubt)} ${one.level === null ? "" : `${number(one.level)} dB`}`)).join(", ");
+    + (one.error == "echo" ? `echo, about ${number(one.delay)} ms ±${number(one.doubt)}` : one.error || `${number(one.delay)} ms ±${number(one.doubt)} ${one.level === null ? "" : `${number(one.level)} dB`}`)).join(", ");
   const moved = rounds.length > 1 ? moves(rounds, speakers.findIndex(x => x.id == reference)) : [];
   const lines = moved.length ? ["moves " + speakers.map((s, k) => `${s.name}: ${moved.map((m, n) => `${PHASES[n][0]}${m[k] === null ? "?" : number(m[k])}`).join(" ")}`).join(", ")] : [];
   if (matches) lines.push("timbre " + speakers.map((s, k) => matches[k] && `${s.name}: eq ${matches[k].eq.join(" ")} ${number(matches[k].before)}->${number(matches[k].after)} dB, missing ${matches[k].missing.map(m => m === null ? "?" : Math.round(m)).join(" ")}`).filter(x => x).join(", ") + ` (${heard.length})`);
