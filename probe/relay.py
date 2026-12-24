@@ -15,9 +15,11 @@ import socket
 import struct
 import threading
 import time
+import traceback
 import zlib
 from array import array
 from collections import deque
+from contextlib import contextmanager
 
 import resume
 import ring
@@ -35,6 +37,16 @@ RECORD = struct.Struct("=4sIq")  # magic, length, time (0 for a control record)
 AUDIO, CONTROL = b"ARTR", b"ARTC"
 FILM = b"ARTF"  # what to play instead of the audio with the same time, see ring.py
 RELAY_PORT = 8092
+
+
+@contextmanager
+def going_on(log, source):
+    """Around one turn of a loop that must never end: an error nobody thought of is told, and the next turn comes."""
+    try:
+        yield
+    except Exception as error:
+        place = traceback.extract_tb(error.__traceback__)[-1]
+        log(source, f"unexpected {error!r} at {os.path.basename(place.filename)}:{place.lineno}")
 
 
 def raw_to_monotonic():
@@ -199,18 +211,22 @@ class Forwarder:
     def loop(self, fd):
         parser, chunker = BlockParser(), Chunker()
         while True:
-            for flags, play_time, audio in parser.feed(os.read(fd, 65536)):
-                if flags & (FLUSH | STOP):
-                    start, chunk = chunker.take()
-                    if chunk and self.held():  # nothing is lost
-                        self.forward(start, chunk)
-                    if self.held():
-                        self.keep.settle()
-                if flags & STOP and not self.router:
-                    self.stop()  # else at the end of the connection: an iPhone closes its stream at each pause
-                if flags & TIMED and audio:
-                    for start, chunk in chunker.add(play_time + raw_to_monotonic(), audio):
-                        self.forward(start, chunk)
+            for block in parser.feed(os.read(fd, 65536)):
+                with going_on(self.log, "relay"):
+                    self.block(chunker, *block)
+
+    def block(self, chunker, flags, play_time, audio):
+        if flags & (FLUSH | STOP):
+            start, chunk = chunker.take()
+            if chunk and self.held():  # nothing is lost
+                self.forward(start, chunk)
+            if self.held():
+                self.keep.settle()
+        if flags & STOP and not self.router:
+            self.stop()  # else at the end of the connection: an iPhone closes its stream at each pause
+        if flags & TIMED and audio:
+            for start, chunk in chunker.add(play_time + raw_to_monotonic(), audio):
+                self.forward(start, chunk)
 
     def forward(self, start, chunk):
         self.chunks += 1
@@ -399,12 +415,13 @@ class Receiver:
             connection, address = server.accept()
             self.peer = address[0]
             self.log("relay", f"receiver connected from {address[0]}")
-            try:
-                with connection, connection.makefile("rb") as stream:
-                    self.connection = connection
-                    self.serve(stream)
-            except (OSError, ValueError) as error:
-                self.log("relay", f"connection dropped: {error}")
+            with going_on(self.log, "relay"):
+                try:
+                    with connection, connection.makefile("rb") as stream:
+                        self.connection = connection
+                        self.serve(stream)
+                except (OSError, ValueError) as error:
+                    self.log("relay", f"connection dropped: {error}")
             self.connection = None
             self.log("relay", "receiver disconnected")
             self.idle_at = 0
@@ -575,19 +592,23 @@ class Receiver:
     def watch(self):
         while True:
             time.sleep(0.05)
-            with self.lock:
-                if not self.head:
-                    continue
-                if time.monotonic() > self.idle_at:
-                    self.log("relay", "end of the stream, the speakers are released")
-                    self.close()
-                    continue
-                now = time.monotonic_ns()
-                fill = self.CUT_FILL_NS if time.monotonic() < self.cut_at + self.CUT_SECONDS else self.FILL_NS
-                if self.head < now + fill:
-                    if self.head < now + self.MIN_LEAD_MS * 1_000_000:  # we were held up
-                        self.head = now + self.FILL_NS
-                    self.silence(now + fill + 100_000_000)
+            with going_on(self.log, "relay"), self.lock:
+                self.fill()
+
+    def fill(self):
+        """Needs the lock."""
+        if not self.head:
+            return
+        if time.monotonic() > self.idle_at:
+            self.log("relay", "end of the stream, the speakers are released")
+            self.close()
+            return
+        now = time.monotonic_ns()
+        fill = self.CUT_FILL_NS if time.monotonic() < self.cut_at + self.CUT_SECONDS else self.FILL_NS
+        if self.head < now + fill:
+            if self.head < now + self.MIN_LEAD_MS * 1_000_000:  # we were held up
+                self.head = now + self.FILL_NS
+            self.silence(now + fill + 100_000_000)
 
     def close(self):
         """Needs the lock. OwnTone stops playing at the end of the file."""

@@ -4,6 +4,7 @@ Its web page chooses the speakers. Standard library only.
 """
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -140,8 +141,11 @@ class Sender:
     def ask(self, path, method="GET", body=None):
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(OWNTONE + path, data, {"Content-Type": "application/json"}, method=method)
-        with urllib.request.urlopen(request, timeout=5) as response:
-            answer = response.read()
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                answer = response.read()
+        except http.client.HTTPException as error:  # it stopped in the middle of its answer
+            raise OSError(repr(error)) from error
         return json.loads(answer) if answer else None
 
     def restart(self):
@@ -327,21 +331,25 @@ class Sender:
         """OwnTone passes them on to the speakers."""
         while True:
             time.sleep(0.5)
-            now = self.now
-            if self.receiver.fd is None:
-                self.told = None
-            elif now and now != self.told:
-                try:
-                    pipe = os.open(self.receiver.pipe + ".metadata", os.O_WRONLY | os.O_NONBLOCK)
-                except OSError:
-                    continue  # it isn't playing yet
-                try:
-                    os.set_blocking(pipe, True)
-                    with open(pipe, "wb") as f:
-                        f.write(metadata(now))
-                    self.told = now
-                except OSError as error:
-                    self.add_log("sender", f"OwnTone doesn't take the titles: {error}")
+            with relay.going_on(self.add_log, "sender"):
+                self.tell_title()
+
+    def tell_title(self):
+        now = self.now
+        if self.receiver.fd is None:
+            self.told = None
+        elif now and now != self.told:
+            try:
+                pipe = os.open(self.receiver.pipe + ".metadata", os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return  # it isn't playing yet
+            try:
+                os.set_blocking(pipe, True)
+                with open(pipe, "wb") as f:
+                    f.write(metadata(now))
+                self.told = now
+            except OSError as error:
+                self.add_log("sender", f"OwnTone doesn't take the titles: {error}")
 
     def control(self, values):
         if "now" in values:

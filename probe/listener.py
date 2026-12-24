@@ -5,6 +5,7 @@ A program of its own, started by ear.py: if it is slow or fails, the sound doesn
 relay's records on its input and writes one JSON object per line on its output, the sound on another one.
 """
 
+import http.client
 import json
 import os
 import sys
@@ -182,7 +183,7 @@ class Listener:
             self.sessions, trouble = self.plex.watching(), None
         except urllib.error.HTTPError as error:  # not the address: it could tell the token
             self.sessions, trouble = [], f"Plex answers {error.code}"
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
             self.sessions, trouble = [], f"Plex: {getattr(error, 'reason', None) or type(error).__name__}"
         if trouble != self.trouble and trouble:
             self.say(log=trouble)
@@ -223,7 +224,7 @@ class Listener:
                 path, tracks = self.plex.file(session["key"])
                 if not tracks:
                     raise ValueError("no sound track")
-            except (OSError, ValueError, KeyError, IndexError) as error:
+            except (OSError, ValueError, KeyError, IndexError, http.client.HTTPException) as error:
                 self.refused[session["key"]] = time.monotonic()
                 return self.say(log=f"film: no file from Plex ({type(error).__name__} {getattr(error, 'code', '')})")
             self.number += 1

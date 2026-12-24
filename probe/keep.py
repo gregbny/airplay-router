@@ -5,11 +5,13 @@ have to be told how much later than planned to play it, and they start at once.
 For AirPlay. `Keep` follows the source to know that length, and drops the sound when what comes next
 isn't its continuation: another track, another app, another place.
 
-Some apps (Plexamp) fade out before a pause, and in after it. Joined, that would be heard as a hole a second
-after the sound is back. So the end that fades isn't given to the speakers, but mixed with the sound that comes next.
+Some apps (Plexamp) fade out before a pause, and in after it, without playing that part of the music again. Joined,
+that would be heard as a hole a second after the sound is back. So both sides are made as loud as the rest, and
+overlap for a moment, as nobody tells the end of the sound better than to a packet.
 """
 
 import functools
+import math
 import struct
 import threading
 import time
@@ -20,6 +22,7 @@ import relay
 
 MS, NS = 1_000_000, 1_000_000_000
 REALTIME, BUFFERED = 96, 103
+MOST = 50  # dB: a fade isn't undone further, there is only noise left
 
 
 def levels(audio, window):
@@ -37,6 +40,50 @@ def mix(audio, other, at):
     start = max(0, 2 * at)
     for i in range(start, min(len(samples), 2 * at + len(added))):
         samples[i] = max(-32768, min(32767, samples[i] + added[i - 2 * at]))
+    return samples.tobytes()
+
+
+def loudness(audio):
+    """RMS, in dB of one step of the 16 bits."""
+    samples = array("h", audio)
+    return 10 * math.log10(sum(x * x for x in samples) / max(1, len(samples)) + 0.1)
+
+
+def unfade(audio, loud, rising=False):
+    """The same sound without the fade at its end, or at its start. `loud`: how loud it is without any.
+    The music has its own ups and downs: only what always goes the same way is taken for the fade."""
+    size = 2 * (relay.RATE // 50)
+    samples = array("h", audio)
+    if rising:  # the quiet end last
+        samples = array("h", reversed(samples))
+    parts = [samples[max(0, end - size) : end] for end in range(len(samples), 0, -size)][::-1]
+    fit = []  # [level, how many parts], going down
+    for part in parts:
+        fit.append([loudness(part), 1])
+        while len(fit) > 1 and fit[-2][0] < fit[-1][0]:
+            level, count = fit.pop()
+            fit[-1] = [(fit[-1][0] * fit[-1][1] + level * count) / (fit[-1][1] + count), fit[-1][1] + count]
+    gains = [min(MOST, max(0, loud - level)) for level, count in fit for _ in range(count)]
+    middles = [max(0, len(samples) - size * (len(parts) - i) + size // 2) for i in range(len(parts))]
+    for i, (start, gain) in enumerate(zip([0, *middles], [gains[0], *gains])):
+        end, last = (middles[i], gains[i]) if i < len(middles) else (len(samples), gain)
+        factor, step = 10 ** (gain / 20), 10 ** ((last - gain) / 20 / max(1, end - start))
+        if factor == step == 1:
+            continue
+        for k in range(start, end):
+            samples[k] = max(-32768, min(32767, round(samples[k] * factor)))
+            factor *= step
+    return (array("h", reversed(samples)) if rising else samples).tobytes()
+
+
+def ramp(audio, frames, rising=False):
+    """Its last frames, or its first ones, from what they are to nothing."""
+    samples = array("h", audio)
+    count = min(frames, len(samples) // 2)
+    for i in range(count):
+        part = math.cos(math.pi / 2 * (count - i) / count)
+        for at in (2 * i, 2 * i + 1) if rising else (-2 * i - 1, -2 * i - 2):
+            samples[at] = round(samples[at] * part)
     return samples.tobytes()
 
 
@@ -69,6 +116,7 @@ class Keep:
     MOVED_SECONDS = 2  # in the track
     FADE_NS = 300 * MS  # the end of the sound that waits during a pause: does it fade?
     WINDOW = relay.RATE // 20
+    OVERLAP = relay.RATE // 50  # frames: longer than the hole there may be, up to 16 ms
 
     def __init__(self, forwarder, source, log, file):
         self.forwarder = forwarder
@@ -85,7 +133,7 @@ class Keep:
         self.heard = None  # after a pause: the first sound that comes, for the log
         self.recent = deque(maxlen=12)  # the last chunks as they came, about a second
         self.joints = deque(maxlen=8)  # what the source sent around the last pauses, see sounds()
-        self.loud = deque(maxlen=3)  # of the last chunks given to the speakers: what a fade is compared to
+        self.given = deque(maxlen=3)  # the last chunks given to the speakers: what a fade is compared to
         self.reset()
         forwarder.keep = self
 
@@ -96,8 +144,11 @@ class Keep:
         self.before = None  # play time of the end of the sound before the pause
         self.player = self.title = self.position = self.shift = self.pending = None
         self.waiting = []  # [(play time, sound)] not given to the speakers yet
-        self.fade = None  # the end that fades: (play time, sound)
+        self.fade = None  # the last moment of a sound that faded: (play time, sound)
         self.over = None  # the same once the source is back: when it is to be mixed
+        self.normal = None  # how loud it was before it faded
+        self.rising = None  # the same once the source is back, until its first sound
+        self.faded = []  # for the log
 
     def switch(self, on):
         self.on = on
@@ -135,14 +186,14 @@ class Keep:
             return self.drop("a long pause")
         if not -50 * MS <= shift <= away + self.MOVED_NS:
             return self.drop(f"the source has moved by {(shift - away) / NS:.1f} s")
-        fade, waiting, shift = self.fade, self.waiting, max(0, shift)
+        fade, waiting, normal, faded, shift = self.fade, self.waiting, self.normal, self.faded, max(0, shift)
         self.reset()
         for start, audio in waiting:  # a short pause: the end of the sound isn't there yet
             self.forwarder.send(relay.audio_record(start, audio))
         if fade:  # what comes next is heard at its time: the sound kept ends sooner, so it starts later
             shift += ns(fade[1])
-            self.over = fade[0] + shift, fade[1]
-        self.heard = levels(fade[1], self.WINDOW) if fade else [], bytearray(), b"".join(self.recent).rstrip(b"\0")
+            self.over, self.rising = (fade[0] + shift, fade[1]), normal
+        self.heard = faded if fade else [], bytearray(), b"".join(self.recent).rstrip(b"\0")
         self.forwarder.sound_until = time.monotonic_ns() + self.AHEAD_NS
         self.forwarder.send(relay.control_record(resume=shift))
         self.log("keep", f"the sound goes on {shift / NS:.2f} s later, after a pause of {away / NS:.2f} s")
@@ -155,6 +206,8 @@ class Keep:
             self.listen(chunk)
         if sound or not self.since:
             self.recent.append(chunk)
+        if self.rising is not None and sound:
+            chunk, self.rising = self.rise(chunk, self.rising), None
         if self.over:
             at, fade = self.over
             if start + ns(chunk) > at:
@@ -164,7 +217,7 @@ class Keep:
         if self.since and self.type == REALTIME:
             if sound:
                 if self.fade:  # it wasn't the end
-                    self.waiting, self.fade = [self.fade], None
+                    self.waiting, self.fade, self.normal = [self.fade], None, None
                 self.waiting.append((start, chunk))
                 end = start + ns(chunk)
                 while self.waiting and self.waiting[0][0] + ns(self.waiting[0][1]) <= end - self.FADE_NS:
@@ -175,12 +228,12 @@ class Keep:
 
     def give(self, start, chunk):
         if self.type == REALTIME and chunk.strip(b"\0"):
-            self.loud += levels(chunk, relay.RATE)
+            self.given.append(chunk)
         self.forwarder.send(relay.audio_record(start, chunk))
 
     @alone
     def settle(self):
-        """The sound has stopped. Its end goes to the speakers, but not what fades."""
+        """The sound has stopped. Its end goes to the speakers, but for the last moment if it faded."""
         if not self.waiting:
             return
         first, audio = self.waiting[0][0], bytearray()
@@ -192,15 +245,21 @@ class Keep:
         end = len(audio.rstrip(b"\0"))
         audio = bytes(audio[: (end + relay.FRAME - 1) // relay.FRAME * relay.FRAME])
         loud = levels(audio, self.WINDOW)
-        windows, before = 0, max([*loud, *self.loud], default=0)
+        before, cut = max([*loud, *(max(levels(chunk, relay.RATE)) for chunk in self.given)], default=0), len(audio)
         if loud and loud[-1] < before / 4:
-            while windows < min(len(loud), self.FADE_NS // (50 * MS)) and loud[-1 - windows] < before / 2:
-                windows += 1
-        cut = max(0, len(audio) - windows * self.WINDOW * relay.FRAME)
-        if windows:
+            self.normal, self.faded = loudness(b"".join(self.given) or audio), loud
+            audio = ramp(unfade(audio, self.normal), self.OVERLAP)
+            cut = max(0, len(audio) - self.OVERLAP * relay.FRAME)
             self.fade = first + ns(audio[:cut]), audio[cut:]
         if cut:
             self.give(first, audio[:cut])
+
+    def rise(self, chunk, normal):
+        """The first sound after the pause. The music may have become quieter: its end tells."""
+        silence = (len(chunk) - len(chunk.lstrip(b"\0"))) // relay.FRAME * relay.FRAME
+        sound = chunk[silence:]
+        normal = min(normal, loudness(sound[-self.OVERLAP * relay.FRAME :]) + 6)
+        return chunk[:silence] + ramp(unfade(sound, normal, True), self.OVERLAP // 2, True)
 
     def listen(self, chunk):
         before, sound, last = self.heard

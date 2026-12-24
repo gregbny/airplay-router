@@ -215,6 +215,47 @@ class RelayTest(unittest.TestCase):
             receiver.serve(io.BytesIO(b"GET / HTTP/1.1\r\n\r\n"))
 
 
+class GoingOnTest(unittest.TestCase):
+    def test_an_error_nobody_thought_of_costs_one_chunk(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            logs, heard, done = [], [], threading.Event()
+            forwarder = relay.Forwarder("127.0.0.1", lambda *line: logs.append(line))
+
+            def forward(start, chunk):
+                heard.append(start)
+                if len(heard) == 1:
+                    raise RuntimeError("never seen")
+                done.set()
+
+            forwarder.forward = forward
+            forwarder.start(folder + "/pipe")
+            with open(folder + "/pipe", "wb") as pipe:
+                pipe.write(b"".join(block(1, 1_000_000_000 + i * 352 * 1_000_000_000 // 44100, FRAMES) for i in range(26)))
+            self.assertTrue(done.wait(5))
+            self.assertIn("never seen", logs[0][1])
+
+    def test_the_sender_takes_the_next_connection(self):
+        class Server:
+            left = 2
+
+            def accept(self):
+                if not self.left:
+                    raise SystemExit
+                self.left -= 1
+                return unittest.mock.MagicMock(), ("10.0.0.1", 1)
+
+        receiver = relay.Receiver("/nowhere", 1000, None, lambda *line: None)
+        served = []
+
+        def serve(stream):
+            served.append(1)
+            raise RuntimeError
+
+        receiver.serve = serve
+        self.assertRaises(SystemExit, receiver.accept, Server())
+        self.assertEqual(len(served), 2)
+
+
 class SenderTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

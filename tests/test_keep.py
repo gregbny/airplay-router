@@ -153,7 +153,7 @@ class KeepTest(unittest.TestCase):
 
     def joined(self, fade, back=8000, pause=5):
         """The end of the sound is known to a packet: up to 16 ms may be missing there.
-        A source at a constant loudness of 8000 that ends with `fade` [by 50 ms], then plays again.
+        A source at a constant loudness of 8000 that ends with `fade` [after each 50 ms], then plays again.
         Returns the loudness that the speakers play by 10 ms, and how long the pause was made."""
         self.sent.clear()
         records = []
@@ -172,7 +172,7 @@ class KeepTest(unittest.TestCase):
         step, chunk = relay.RATE // 20, relay.CHUNK_FRAMES
         sound = [8000] * step * 40
         for level in fade:
-            sound += [level] * step
+            sound += [round(sound[-1] + (level - sound[-1]) * i / step) for i in range(step)]
         source = {0: sound, len(sound) + pause * relay.RATE: [back] * step * 40}  # by position
         begin = self.clock.now + 2 * SECOND
         packets = {(first + i) // 352: loud for first, part in source.items() for i, loud in enumerate(part) if loud}
@@ -210,15 +210,15 @@ class KeepTest(unittest.TestCase):
         self.assertEqual(slots, list(range(slots[0], slots[-1] + 1)))
         return [heard[s] for s in slots[5:-20]], shift / SECOND
 
-    def test_the_end_that_fades_is_mixed_with_what_comes_next(self):
+    def test_a_fade_is_not_heard(self):
         heard, shift = self.joined([4000, 2700, 1000, 280, 190, 45])
-        self.assertLessEqual(sum(loud < 3900 for loud in heard), 2)
-        self.assertLessEqual(sum(loud < 7000 for loud in heard), 7)
-        self.assertAlmostEqual(shift, 5.25, delta=0.02)
+        self.assertLessEqual(sum(loud < 5000 for loud in heard), 3, heard[190:230])
+        self.assertLessEqual(sum(loud < 6500 for loud in heard), 6, heard[190:230])
+        self.assertAlmostEqual(shift, 5.02, delta=0.02)
         self.assertIn("loudness by 50 ms", self.log[-1])
         sound = self.keep.sounds()
         self.assertEqual(len(sound), 44 + 2 * relay.RATE * relay.FRAME)
-        self.assertEqual(keep.levels(sound[44:], keep.Keep.WINDOW)[14:21], [4000, 2700, 1000, 280, 190, 45, 8000])
+        self.assertEqual(keep.levels(sound[44:], keep.Keep.WINDOW)[14:21], [8000, 4002, 2701, 1001, 280, 190, 8000])
 
     def test_a_sound_that_stops_at_once_is_only_joined(self):
         heard, shift = self.joined([])

@@ -10,6 +10,7 @@ import array
 import base64
 import fcntl
 import functools
+import http.client
 import json
 import os
 import select
@@ -171,24 +172,28 @@ class Router:
 
     def announce(self):
         """Tells the sender's container, and so the speakers, what plays."""
-        told = began = None
+        self.told = self.began = None
         while True:
             time.sleep(0.5)
-            now = self.now()
-            source = self.source()
-            if not now or not source.playing:
-                continue
-            key = (now["source"], self.forwarder.connections, tuple(source.track.items()))
-            start = time.monotonic_ns() // 1_000_000 - now["position_ms"]
-            if key == told and abs(start - began) < 2000:
-                continue
-            told, began = key, start
-            picture = artwork(source.track.get("artwork"))
-            if not picture or len(picture) > MAX_PICTURE or picture[:2] != b"\xff\xd8":
-                picture = no_artwork()  # without any, the speakers would keep the one of the track before
-            self.forwarder.send(relay.control_record(now={
-                **{k: now.get(k) for k in ("title", "artist", "album", "duration_ms", "position_ms")},
-                "artwork": picture and base64.b64encode(picture).decode()}))
+            with relay.going_on(self.log, "inputs"):
+                self.announce_new()
+
+    def announce_new(self):
+        now = self.now()
+        source = self.source()
+        if not now or not source.playing:
+            return
+        key = (now["source"], self.forwarder.connections, tuple(source.track.items()))
+        start = time.monotonic_ns() // 1_000_000 - now["position_ms"]
+        if key == self.told and abs(start - self.began) < 2000:
+            return
+        self.told, self.began = key, start
+        picture = artwork(source.track.get("artwork"))
+        if not picture or len(picture) > MAX_PICTURE or picture[:2] != b"\xff\xd8":
+            picture = no_artwork()  # without any, the speakers would keep the one of the track before
+        self.forwarder.send(relay.control_record(now={
+            **{k: now.get(k) for k in ("title", "artist", "album", "duration_ms", "position_ms")},
+            "artwork": picture and base64.b64encode(picture).decode()}))
 
     def lead(self):
         return LEAD_NS if time.monotonic_ns() < self.awake_until else START_LEAD_NS
@@ -496,7 +501,7 @@ def artwork(url):
         try:
             with urllib.request.urlopen(url, timeout=5) as response:
                 picture = light(response.read(1 << 24))
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             return None
         pictures.clear()
         pictures[url] = picture
@@ -583,7 +588,8 @@ class Remote(Music):
         while True:
             connection, (address, _) = server.accept()
             connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            self.serve(connection, address)
+            with relay.going_on(self.router.log, self.name):
+                self.serve(connection, address)
 
     def serve(self, connection, address):
         raise NotImplementedError
@@ -746,7 +752,7 @@ class Caldera(Remote):
             try:
                 self.timeline(self.player("timeline/poll", wait=0, includeMetadata=1))
                 failed = False
-            except (OSError, ValueError, ElementTree.ParseError) as error:
+            except Exception as error:  # whatever it answered
                 if not failed:
                     self.router.log("caldera", f"what it plays is unknown: {error!r}")
                 failed = True
