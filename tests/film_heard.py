@@ -58,8 +58,9 @@ for name in ("front", "back"):
         assert abs(lag - reference) <= 4, f"{name}: not in step with the stereo"
 for name, found in results.items():
     assert all(differs < 0.05 and abs(gain - 1) < 0.07 for _, differs, gain in found), f"{name}: not the sound expected"
+# a speaker that follows the clock by one frame within a second makes up to 0.24 % of difference
 plain, front, back = (heard(f"stereo-{room}") for room in ("plain", "front", "back"))
 for name, sound in (("front", front), ("back", back)):
     for lag, differs, gain in compare(f"{name}, back to the stereo", sound, plain):
-        assert abs(lag) <= 4 and differs < 0.001 and abs(gain - 1) < 0.01, f"{name}: not the stereo again"
+        assert abs(lag) <= 4 and differs < 0.005 and abs(gain - 1) < 0.01, f"{name}: not the stereo again"
 print("ok")
