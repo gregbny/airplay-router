@@ -1,6 +1,7 @@
 # 5.1 films through a stereo AirPlay stream
 
-The first step, listening only, is in the `dev` image. Nothing replaces any sound yet.
+Off by default. Two options on the receiver's page: recognise the film, then play its 5.1. Each speaker's part is chosen on the
+speakers' page.
 
 AirPlay from a Mac carries stereo. But the film is on the server, with its 5.1. The router recognises
 which moment of the film the stereo comes from, and plays the file's own 5.1 at the same instant.
@@ -28,23 +29,42 @@ which moment of the film the stereo comes from, and plays the file's own 5.1 at 
 
 Not known: real films, real players (their decoder, their downmix, Atmos tracks), the server's speed.
 
-## Listening only (done)
+## The programs
 
-`probe/ear.py` hands each chunk to `probe/listener.py`, a separate program with a low priority. It asks Plex,
-follows the film and counts. In the report, for each film:
+`probe/ear.py` hands each chunk to `probe/listener.py`, a separate program with a low priority. It asks Plex, follows the
+film and counts. In the report, for each film:
 
 - `heard`, `matched`, `in_time`: seconds with sound, recognised, and recognised early enough to be replaced
 - `first`: seconds of sound before it was found. `found`, `lost`: how many times. `slips`: small corrections
 - `error`: share of the energy that differs from the film. `gain`: volume of the stereo against the film
-- `levels`: dB of front left and right, centre, bass, surrounds left and right, in the 5.1 that would be played
+- `levels`: dB of front left and right, centre, bass, surrounds left and right, in the 5.1 that is played
 - `plex_off`: how far Plex was from the truth, in seconds. `reading`: seconds to read the file around a place
+- `best`: at the last search, how much the best place looked like the sound (0 to 1), and the share that differed
+- `replaced`: seconds of 5.1 made for the speakers
 
-## Replacing the sound (to do, if real films are recognised)
+## Who plays what (`probe/stage.py`)
 
-- The follower moves between the chunks and the TCP connection, with the search still apart: the stereo goes
-  on meanwhile.
-- The frames grow from 2 to 8 channels: the stereo first, then the 5.1, zeros when there is none, plus the
-  share of each. In step by construction. A speaker that uses only the first two behaves as before.
-- OwnTone's `sound_apply()` gets a matrix from 8 channels to 2 for each speaker, instead of 2 to 2:
-  front, centre and bass on the WiiM, surrounds on the HomePods, with an adjustable amount of the
-  front in them (they are nearly silent during dialogues otherwise).
+| Channel | In front | Back |
+|---|---|---|
+| Front left and right | full, above 100 Hz | -10 dB, 10 ms later |
+| Centre | full, above 100 Hz | -10 dB, 10 ms later |
+| Surrounds | no | full, 10 ms later |
+| Bass of all the channels, and the bass channel | no | yes, in step with the front |
+
+The ear gives the place of what comes first: the voices stay near the picture. At the back, what goes above the voices is
+held back: from 3 dB on, by half, 6 dB at most. In the evening, from 0 dB on, by three quarters, 12 dB at most, and the bass is
+6 dB lower. The level of the voices is measured in the centre channel. The film appears in 1.5 s, and leaves in 50 ms when what is received differs.
+
+## In step with the stereo (`probe/ring.py`)
+
+The stereo takes the same way as always. The film's two mixes follow it, a few ms later, with the same play times.
+The sender's container puts them in a memory shared with OwnTone, exactly where the stereo of the same moment went, frames added or left out
+for the clock's drift included. OwnTone (`film_apply()` in the patch) reads its speaker's part there when it makes each
+packet, about 1 s before it is heard. It looks 20 ms ahead: if the film stops there, it goes back to the stereo without a click.
+Channel, level, equalizer and delay of the speaker come after, as for the stereo.
+
+`tests/films.sh` plays a made-up film to three speakers: stereo, front and back. All are within two frames of each other, and
+play the wanted mix.
+
+Not known: real rooms, and whether the server always answers within the 150 ms or so that remain. On the speakers' page's report, `film`
+gives the seconds played, those that came too late, and the lead of the last ones.

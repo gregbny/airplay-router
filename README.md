@@ -111,20 +111,24 @@ start, it is not in the image. In **Router address**, put the IP address of airp
 container's log: scan the QR code, or type the code on <https://plex.tv/link>. The player appears in the Plex
 apps that can choose one, such as Plexamp or Caldera on a phone. Not tested yet with a real account.
 
-## Films in 5.1: a trial, listening only
+## Films in 5.1: a trial
 
-AirPlay brings films in stereo, but Plex has the file, with its 5.1. This first step only checks that the
-router can recognise which moment of which track it receives. **The sound doesn't change.** How it works
-and what comes next: [docs/surround.md](docs/surround.md).
+AirPlay brings films in stereo, but Plex has the file, with its 5.1. The router recognises which moment of which track
+it receives, and can play the file's own 5.1 in its place, in step with the picture. The stereo stays the fallback: a
+moment that isn't recognised is played as it came. How it works: [docs/surround.md](docs/surround.md).
 
 1. In the receiver's settings, fill in **Plex address** and **Plex token**
    ([how to find it](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)).
-2. On the receiver's page, tick **Recognise the film, listening only**.
-3. Watch a film of your Plex library through the router, with an app that tells Plex what it plays.
+2. On the receiver's page, tick **Recognise the film**, and watch a film of your Plex library through the router, with an
+   app that tells Plex what it plays. The page says how much of it was recognised. This alone changes nothing you hear.
+3. On the speakers' page, in each speaker's settings, choose its part in a **5.1 film**: *in front* (the front and the
+   voices, without the bass, for small speakers near the screen) or *back* (the surrounds, a little of the front, and the
+   bass of all the channels, for large speakers). A speaker left in stereo plays the stereo.
+4. On the receiver's page, tick **Play the film's 5.1 instead of the stereo**. **Evening** lowers the bass and holds back the loud scenes.
 
-The page says how much of the film was recognised, the full report has the details. Neither has the title.
-The router reads the original file from Plex while you watch, as a second viewer would. The recognition is
-a separate program with a low priority: if it fails, the sound goes on.
+Save a **profile** with these parts and the delays of your film seat. Both containers must have the same version. The
+report has the details, without the title. The router reads the original file from Plex while you watch, as a second
+viewer would. The recognition is a separate program with a low priority: if it fails, the stereo goes on.
 
 ## Titles for other apps
 
@@ -206,7 +210,8 @@ pipe (`caldera/asound.conf`), and `caldera/run.py` sends it to the receiver's po
 PulseAudio into a pipe too. `spotify/run.py` sends it to port 8094, with what Soloist's local WebSocket says; the orders
 go back the same way, so that this WebSocket, which has no password, is never open to the network.
 
-Tests: `test_probe.py`, `test_relay.py`, `test_inputs.py` and `test_spotify.py` with Python, `test_calibration.mjs` with node, all in `tests/` (no network).
+Tests: `test_*.py` with Python (`test_film.py`, `test_surround.py` and `test_resume.py` need numpy), `test_calibration.mjs` with node, all in `tests/` (no network).
+`tests/films.sh` plays a made-up film and compares what three speakers play with what its mix must be. `tests/keep.sh` checks the pauses that keep the sound.
 `tests/inputs.sh` plays the other sources, with stand-ins for Spotify, and for the Plex server of a real Caldera. `tests/stream.sh`
 streams from OwnTone to the image on a private Docker network, and compares the play times of a
 speaker behind the relay with those of a speaker that gets the same stream directly: the CI refuses

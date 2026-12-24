@@ -154,6 +154,12 @@ def sharpen(x):
     return np.diff(x, prepend=x[:1])
 
 
+def clear(x):
+    """The same at the full rate, without the highest sounds: two decoders may be half a sample apart."""
+    x = np.convolve(x, np.ones(FINE, np.float32), "valid")
+    return x[FINE:] - x[:-FINE]
+
+
 def candidates(film, stereo, count=4):
     """The places of the film which look the most like this sound: [(likeness, frame)]."""
     step, low, first = RATE // LOW, film.low, film.low_first
@@ -206,7 +212,7 @@ class Mix:
 def refine(film, stereo, frame, around):
     """The exact frame, near this one."""
     six = film.read(frame - around, len(stereo) + 2 * around)
-    likeness = correlate(sharpen(stereo.sum(1)), sharpen((six @ DOWNMIX).sum(1)))
+    likeness = correlate(clear(stereo.sum(1)), clear((six @ DOWNMIX).sum(1)))
     best = int(np.argmax(likeness))
     return frame - around + best, float(likeness[best])
 

@@ -62,7 +62,7 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:2
       <label class="source"><input type="checkbox" id="replace"><span data-t="replace"></span></label>
       <p class="soft" data-t="replaceHelp"></p>
       <label class="source"><input type="checkbox" id="evening"><span data-t="evening"></span></label>
-      <label class="source"><span data-t="bass"></span><input type="range" id="bass" min="-12" max="6" step="1"><output id="bassValue"></output></label>
+      <label class="source"><span data-t="bass"></span><input type="range" id="bass" style="flex:1; width:auto; max-width:280px" min="-12" max="6" step="1"><output id="bassValue"></output></label>
       <div id="filmsList"></div>
       <a class="button" href="/report.txt" target="_blank" data-t="report"></a>
     </section>
@@ -127,7 +127,7 @@ const T = {
     keepHelp:"Les enceintes gardent les 2 secondes déjà envoyées et commencent par elles : le son revient plus vite. Pour AirPlay, et seulement si toutes les enceintes choisies sont en pause instantanée.", measure:"Mesures AirPlay",
     nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
     films:"Films en 5.1 (essai)", listen:"Reconnaître le film", noPlex:"Renseigne d'abord l'adresse de Plex dans les réglages du conteneur.",
-    filmsHelp:"Le routeur cherche le son reçu dans le fichier sur Plex et note le résultat. À elle seule, cette option ne change rien à ce que tu entends.",
+    filmsHelp:"Le routeur cherche le son reçu dans le fichier sur Plex et note le résultat. Cette option seule ne change rien à ce que tu entends.",
     replace:"Jouer le 5.1 du film à la place de la stéréo", replaceHelp:"Choisis d'abord le rôle de chaque enceinte, dans les réglages des enceintes. Les deux conteneurs doivent avoir cette version. Quand le film n'est pas reconnu, c'est la stéréo qui joue.",
     evening:"Soirée : moins de graves, scènes fortes retenues", bass:"Graves",
     filmStates:{ idle:"", nothing:"D'après Plex, aucun film n'est en lecture.", searching:"Je cherche l'endroit du film…", recognised:"Film reconnu.", trouble:"Plex ne répond pas comme prévu, voir le journal." },
