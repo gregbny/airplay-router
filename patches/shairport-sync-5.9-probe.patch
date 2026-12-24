@@ -455,7 +455,7 @@ index 56bb974..da798ed 100644
                last_seqno = seqno;
              } else {
 diff --git a/rtsp.c b/rtsp.c
-index b38a916..0678427 100644
+index b38a916..00bd599 100644
 --- a/rtsp.c
 +++ b/rtsp.c
 @@ -49,10 +49,12 @@
@@ -507,9 +507,9 @@ index b38a916..0678427 100644
        debug_conn(4, conn, "flushUntilTS is %" PRId64 ".", flushUntilTS);
      }
  
-+    probe_event("{\"ev\":\"flush\",\"conn\":%d,\"now\":%s,\"until_rtp\":%u}",
++    probe_event("{\"ev\":\"flush\",\"conn\":%d,\"now\":%s,\"until_rtp\":%u,\"until_seq\":%u}",
 +                conn->connection_number, flushFromValid == 0 ? "true" : "false",
-+                (uint32_t)flushUntilTS);
++                (uint32_t)flushUntilTS, (uint32_t)flushUntilSeq & 0x7fffff);
      pthread_mutex_lock(&conn->flush_mutex);
  
      if (flushFromValid == 0) {

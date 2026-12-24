@@ -1,5 +1,6 @@
 """Runs in a container: plays the receiver's part for tests/keep.sh, with a source that pauses twice.
 A burst of the test sound every 0.25 s says by its loudness which one it is.
+With "cut", the pauses drop the sound, as when it isn't to be kept, and the first one lasts longer.
 Prints the moments of each pause and of its end, and how much later the sound is from then on."""
 import json
 import math
@@ -44,16 +45,19 @@ def order(moment, **values):
     forwarder.send(relay.control_record(**values))
 
 
+CUT = "cut" in sys.argv
 pause = line + 6 * S
-for played, stopped in ((1, 5), (6, 3)):  # the second time, only the sound kept is heard so far
+for played, stopped in ((1, 12 if CUT else 5), (6, 3)):  # the second time, only the sound kept is heard so far
     # what is sent before the pause goes on arriving after it
     before = pause - (AHEAD - LEAD)
     play(before)
-    order(pause, hold=True)
-    play(pause)
+    order(pause, **{"cut" if CUT else "hold": True})
+    if not CUT:
+        play(pause)
     back = pause + stopped * S
     shift = back + AHEAD - (line + at * S // relay.RATE)
-    order(back, resume=shift)
+    if not CUT:
+        order(back, resume=shift)
     line += shift
     moments.append([pause, back, line - shift, line])
     pause = back + played * S
