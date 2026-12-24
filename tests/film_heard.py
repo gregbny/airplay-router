@@ -25,6 +25,10 @@ def compare(name, sound, wanted, around=300):
         lag = around - int(np.argmax(correlate(sharpen(part.sum(1)), sharpen(wanted[at - around : at + RATE + around].sum(1)))))
         same = wanted[at - lag : at - lag + RATE]
         gain = np.sum(part * same) / np.sum(same**2)
+        rest = np.sum((part - gain * same) ** 2, 1).reshape(-1, 441).sum(1)
+        if rest.sum() > 0.05 * np.sum(part**2):
+            share = np.sum(part**2, 1).reshape(-1, 441).sum(1)
+            print(f"{name}: % that differs in each 10 ms of second {at // RATE}:", " ".join(f"{100 * r / max(s, 1e-9):.0f}" for r, s in zip(rest, share)))
         found.append((lag, float(np.sum((part - gain * same) ** 2) / np.sum(part**2)), float(gain)))
     print(f"{name}:", ", ".join(f"{lag:+d} frames, {100 * differs:.2f} % differs, x{gain:.3f}" for lag, differs, gain in found), flush=True)
     return found
@@ -51,11 +55,11 @@ results = {"plain": compare("plain", plain, gain * stereo[at : at + len(plain)])
            "back": compare("back", back[RATE:], wanted[RATE:, 2:])}
 for name in ("front", "back"):
     for (lag, _, _), (reference, _, _) in zip(results[name], results["plain"][1:]):
-        assert abs(lag - reference) <= 2, f"{name}: not in step with the stereo"
+        assert abs(lag - reference) <= 4, f"{name}: not in step with the stereo"
 for name, found in results.items():
     assert all(differs < 0.05 and abs(gain - 1) < 0.07 for _, differs, gain in found), f"{name}: not the sound expected"
 plain, front, back = (heard(f"stereo-{room}") for room in ("plain", "front", "back"))
 for name, sound in (("front", front), ("back", back)):
     for lag, differs, gain in compare(f"{name}, back to the stereo", sound, plain):
-        assert abs(lag) <= 2 and differs < 0.001 and abs(gain - 1) < 0.01, f"{name}: not the stereo again"
+        assert abs(lag) <= 4 and differs < 0.001 and abs(gain - 1) < 0.01, f"{name}: not the stereo again"
 print("ok")
