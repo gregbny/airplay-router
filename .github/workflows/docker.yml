@@ -33,6 +33,8 @@ jobs:
           tags: airplay-router:test
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - run: docker run --rm -v "$PWD:/src:ro" --entrypoint python3 airplay-router:test /src/tests/test_resume.py
+        timeout-minutes: 2
       - run: tests/stream.sh airplay-router:test
         timeout-minutes: 18
         env:

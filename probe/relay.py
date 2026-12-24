@@ -18,6 +18,8 @@ import time
 import zlib
 from array import array
 
+import resume
+
 RATE = 44100
 FRAME = 4  # bytes: 16 bits, 2 channels
 CHUNK_FRAMES = RATE // 10
@@ -175,6 +177,7 @@ class Forwarder:
         self.source_until = 0  # the same for the last one received
         self.on_command = lambda command: None  # a button of a speaker
         self.ear = None  # also gets the audio, see ear.py
+        self.resume = resume.Resume(log)
         self.router = None  # when there are other sources than AirPlay, see inputs.py
 
     def start(self, pipe):
@@ -195,6 +198,7 @@ class Forwarder:
                 if flags & TIMED and audio:
                     for start, chunk in chunker.add(play_time + raw_to_monotonic(), audio):
                         self.chunks += 1
+                        self.resume.hear(start, chunk)
                         if self.router and not self.router.offer("airplay", chunk):
                             continue
                         sound = chunk.strip(b"\0")

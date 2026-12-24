@@ -581,6 +581,8 @@ class Probe:
                 )
                 lines.append(f"   sender={json.dumps(s['sender'], ensure_ascii=False)}")
                 lines.append(f"   stream={json.dumps(s['stream'], ensure_ascii=False)}")
+            if self.forwarder:
+                lines += ["", "--- what the source sends after a pause ---", *self.forwarder.resume.told]
             return "\n".join([*lines, *self.ear.lines(), "", "--- log ---", *self.log,
                               "", "--- control connections (-> from the sender) ---", *list(self.wire.lines),
                               "", "--- other data from the sender, in kB per second ---", *self.wire.audio_lines(), ""])

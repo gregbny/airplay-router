@@ -1,0 +1,76 @@
+import sys
+import threading
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "probe"))
+import resume
+
+RATE, NS = 44100, 1_000_000_000
+CHUNK = RATE // 10
+
+
+def music(seconds, seed=1):
+    """Notes with some noise, a new one every 150 ms."""
+    random, parts = np.random.default_rng(seed), []
+    for _ in range(int(seconds / 0.15) + 1):
+        t = np.arange(int(0.15 * RATE)) / RATE
+        tones = sum(np.sin(2 * np.pi * f * t) for f in random.uniform(60, 3000, 4))
+        parts.append((tones + random.normal(0, 0.3, len(t))) * np.exp(-6 * t) * 4000)
+    mono = np.concatenate(parts)[: int(seconds * RATE)]
+    return np.stack([mono, mono * 0.7], axis=1)
+
+
+def faded(sound, start=0.0, end=0.0):
+    sound = sound.copy()
+    if start:
+        sound[: int(start * RATE)] *= np.linspace(0, 1, int(start * RATE))[:, None]
+    if end:
+        sound[-int(end * RATE):] *= np.linspace(1, 0, int(end * RATE))[:, None]
+    return sound
+
+
+class ResumeTest(unittest.TestCase):
+    def play(self, resumed_at, pause=5.0, fades=(0, 0), silence=False):
+        """The log, once a source that stopped at 6 s goes on from `resumed_at`."""
+        lines, told = [], threading.Event()
+        listener = resume.Resume(lambda source, line: (lines.append(line), told.set()))
+        sound, now = music(12), 100 * NS
+
+        def send(part):
+            nonlocal now
+            data = part.astype("<i2")
+            for i in range(0, len(data) - CHUNK + 1, CHUNK):
+                listener.hear(now, data[i : i + CHUNK].tobytes())
+                now += NS // 10
+
+        send(faded(sound[: 6 * RATE], end=fades[0]))
+        if silence:
+            send(np.zeros((int(pause * RATE), 2)))
+        else:
+            now += int(pause * NS)
+        first = int(resumed_at * RATE)
+        send(faded(sound[first : first + 3 * RATE], start=fades[1]))
+        told.wait(1)
+        return lines
+
+    def test_a_source_that_goes_on(self):
+        for options in ({}, {"fades": (0.5, 0.3)}, {"silence": True}, {"pause": 1.0}):
+            with self.subTest(options):
+                line, = self.play(6, **options)
+                self.assertIn("sends nothing again", line)
+
+    def test_a_source_that_sends_again(self):
+        for again, options in ((2, {}), (1.3, {"fades": (0.5, 0.3)}), (0.4, {}), (2, {"silence": True}), (3.5, {})):
+            with self.subTest(again, **options):
+                line, = self.play(6 - again, **options)
+                self.assertAlmostEqual(int(line.split(" ms")[0].split()[-1]), again * 1000, delta=2)
+
+    def test_nothing_is_told_without_a_pause(self):
+        self.assertEqual(self.play(6, pause=0.2), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
