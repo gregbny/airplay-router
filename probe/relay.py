@@ -318,7 +318,8 @@ class Receiver:
     TOLERANCE_NS = 10_000_000  # smaller differences are the clocks' drift
     DRIFT_NS = 100_000  # corrected beyond this, one frame per chunk
     START_SECONDS = 60  # without any audio
-    PAUSE_SECONDS = 600
+    PAUSE_SECONDS = 1800
+    BACK_SECONDS = 3  # an iPhone may connect again just before it closes its old connection
     STUCK_SECONDS = 2  # rest after OwnTone stopped reading, while it is restarted
     STOP_SECONDS = 8  # an app that jumps in a film closes its stream and opens a new one
 
@@ -333,6 +334,8 @@ class Receiver:
         self.connection = self.peer = None
         self.lock = threading.Lock()
         self.idle_at = 0
+        self.audio_at = self.connected_at = self.stopped_at = -self.PAUSE_SECONDS
+        self.kept_until = 0  # idle_at before the last stop
         self.head = None  # play time of what comes after the last record written, None if closed
         self.silent = True  # the last record written was silence
         self.drift = 0  # how late the source is on what we write, averaged (ns)
@@ -382,9 +385,20 @@ class Receiver:
                 self.audio(play_time, body)
             else:
                 values = json.loads(body)
-                if values.get("stop"):
-                    self.idle_at = min(self.idle_at, time.monotonic() + self.STOP_SECONDS)
+                self.come_and_go(values)
                 self.on_control(values)
+
+    def come_and_go(self, values):
+        """An iPhone that has been in pause for 8 minutes disconnects, and connects again within a second
+        or two: it hasn't left, and the speakers must still be there when it plays."""
+        now = time.monotonic()
+        if values.get("connected"):
+            self.connected_at = now
+            if now < self.stopped_at + self.STOP_SECONDS:
+                self.idle_at = max(self.idle_at, self.kept_until)
+        elif values.get("stop") and not self.audio_at < now - self.BACK_SECONDS < self.connected_at:
+            self.stopped_at, self.kept_until = now, self.idle_at
+            self.idle_at = min(self.idle_at, now + self.STOP_SECONDS)
 
     def audio(self, play_time, body):
         """Speakers dislike a stream that stops, or that is emptied: Apple's crackle, and some answer
@@ -396,7 +410,8 @@ class Receiver:
             self.late += 1
             return
         with self.lock:
-            self.idle_at = time.monotonic() + self.PAUSE_SECONDS
+            self.audio_at = time.monotonic()
+            self.idle_at = self.audio_at + self.PAUSE_SECONDS
             if self.head:
                 gap = play_time - self.head
                 if self.silent or abs(gap) > self.TOLERANCE_NS:

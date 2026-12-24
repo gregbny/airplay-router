@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import zlib
 from pathlib import Path
 
@@ -66,6 +67,26 @@ class RelayTest(unittest.TestCase):
             self.assertEqual(controls[0], {"volume": 40})
             self.assertLess(receiver.idle_at, time.monotonic() + receiver.STOP_SECONDS + 1)
             receiver.close()
+
+    def test_a_paused_phone_that_connects_again_keeps_the_speakers(self):
+        receiver = relay.Receiver("/nonexistent", 1000, lambda _: None, lambda *_: None)
+        now, stop, connected = 1000, {"stop": True}, {"connected": True}
+
+        def left(*events, audio=0):
+            """Seconds the speakers are kept after (when, what)... The last sound was at `audio`."""
+            receiver.audio_at, receiver.idle_at = now + audio, now + audio + receiver.PAUSE_SECONDS
+            receiver.connected_at = receiver.stopped_at = -receiver.PAUSE_SECONDS
+            for when, values in events:
+                with unittest.mock.patch("time.monotonic", return_value=now + when):
+                    receiver.come_and_go(values)
+            return receiver.idle_at - now - events[-1][0]
+
+        self.assertEqual(left((480, stop)), receiver.STOP_SECONDS)  # it has left
+        self.assertEqual(left((480, stop), (481, connected)), receiver.PAUSE_SECONDS - 481)
+        self.assertEqual(left((480, connected), (480.2, stop)), receiver.PAUSE_SECONDS - 480.2)
+        self.assertEqual(left((480, stop), (500, connected)), 8 - 20)  # too late, they are free
+        self.assertEqual(left((0, connected), (60, stop), audio=59), receiver.STOP_SECONDS)
+        self.assertEqual(left((0, connected), (2, stop), audio=1), receiver.STOP_SECONDS)  # it played, then left
 
     def test_pauses_and_jumps_are_filled_with_silence(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -236,6 +257,23 @@ class SenderTest(unittest.TestCase):
         self.sender.control({"volume": 20})
         self.sender.control({"connected": True})
         self.assertEqual(begun, [2, 4])  # after the volume of both speakers
+
+    def test_a_speaker_that_dropped_out_is_back_with_the_source(self):
+        failed = "[2026-12-24 13:00:00] [ WARN] [     player (28)]   player: The AirPlay 2 device 'Salon' failed"
+        self.sender.receiver.begin = lambda: None
+        self.sender.receiver.head = 1
+        self.sender.control({"session": True})
+        self.assertEqual(self.puts, [])
+        self.outputs[1]["selected"] = False  # not by itself: something else may play on it
+        self.sender.add_log("owntone", failed)
+        self.assertEqual(self.puts, [])
+        self.sender.control({"session": True})
+        self.assertEqual(self.puts, [("2", {"selected": True})])
+        self.sender.control({"session": True})  # once
+        self.sender.add_log("owntone", failed)
+        self.sender.change({"id": "2", "selected": False})  # the user doesn't want it any more
+        self.sender.control({"session": True})
+        self.assertEqual(self.puts[1:], [("2", {"selected": False})])
 
     def test_a_buffered_speaker_reconnects_and_may_refuse(self):
         self.sender.change({"id": "2", "buffered": True})

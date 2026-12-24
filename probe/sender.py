@@ -6,6 +6,7 @@ Its web page chooses the speakers. Standard library only.
 import base64
 import json
 import os
+import re
 import socket
 import struct
 import threading
@@ -31,6 +32,7 @@ COMMANDS = "/run/relay-commands.sock"
 # What each speaker plays instead of the relay's silence, see patches/ and calibration.py
 CALIBRATION_DIR = Path("/run/calibration")
 CALIBRATION_LEAD = 10  # seconds: the speakers connect and measure our clock
+DROPPED = re.compile(r"The AirPlay \d device '(.+)' failed$")  # as OwnTone's player.c says it
 SHORT_LEAD = 4  # when they are already connected
 MORE_SECONDS = 25  # the page may be closed in the middle of several measures
 # A speaker with its own stream follows a new delay while it plays, up to this far from the delay it
@@ -62,6 +64,7 @@ class Sender:
         self.now = None  # what plays, as the receiver tells it
         self.told = None  # what OwnTone knows of it
         self.log = deque(maxlen=600)
+        self.dropped = set()  # names of the speakers that closed their connection
         self.volume = None
         self.new_session = True
         self.calibration = None
@@ -93,6 +96,8 @@ class Sender:
 
     def add_log(self, source, line):
         self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
+        if source == "owntone" and (failed := DROPPED.search(line)):
+            self.dropped.add(failed[1])
         print(f"{source}: {line}", flush=True)
 
     def ask(self, path, method="GET", body=None):
@@ -304,6 +309,7 @@ class Sender:
         if values.get("connected") or values.get("session"):
             self.end_calibration()
             self.no_stream = False
+            self.bring_back()
         if values.get("connected") and self.volume is not None:
             if not self.receiver.head:
                 self.apply_volume(everyone=True)  # the last one known: the new one comes with the stream
@@ -328,6 +334,17 @@ class Sender:
             if self.new_session:
                 self.receiver.begin()  # only now: the speakers get their volume when they connect
             self.new_session = False
+
+    def bring_back(self):
+        """OwnTone only connects again to Apple's speakers. For the others, a WiiM for instance, it is done
+        when the source comes back, not before: something else may be playing on them meanwhile."""
+        dropped, self.dropped = self.dropped, set()
+        if not dropped or not self.receiver.head:
+            return  # they all connect at a new start
+        for speaker in self.speakers() or []:
+            if speaker["name"] in dropped and not speaker["selected"]:
+                self.add_log("sender", f"{speaker['name']} had dropped out, connecting it again")
+                self.change({"id": speaker["id"], "selected": True})
 
     def apply_volume(self, everyone=False):
         """`everyone`: OwnTone sends a volume to each speaker when it connects, so none may be
@@ -382,6 +399,7 @@ class Sender:
             self.put(speaker, {"selected": False})
             values["selected"] = True
         if type(values.get("selected")) is bool:
+            self.dropped.discard(known[speaker]["name"])
             if values["selected"] and self.volume is not None:
                 self.put(speaker, {"volume": self.volume})
             self.put(speaker, {"selected": values["selected"]})

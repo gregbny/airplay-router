@@ -19,7 +19,7 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
 - a pause is heard about 1.2 s late, 2 s for a realtime stream (music on an iPhone): it tells its pause only
   once it is heard, on a real AirPlay speaker too. "Guess the pause from the silence", on the receiver's page and
   off by default, hears the iPhone's short fade-out as it arrives instead. "Instant pause" on the sender's page makes it immediate, see below;
-- a pause keeps the speakers in use for up to 10 minutes: they get silence, or stay stopped with "Instant pause". They are
+- a pause keeps the speakers in use for up to 30 minutes, also when an iPhone connects again after 8 minutes, as it does: they get silence, or stay stopped with "Instant pause". They are
   free about 20 seconds after the source has disconnected;
 - titles, artwork and the speakers' own play/pause/next buttons are relayed, but not yet tested with a
   real phone or speaker;

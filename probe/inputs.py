@@ -47,7 +47,7 @@ def duration(audio):
 
 class Router:
     QUIET_NS = 5 * NS  # a source silent for this long starts again when it is heard, and takes over
-    AWAKE_NS = 590 * NS  # the sender keeps the speakers this long in a pause, see relay.Receiver.PAUSE_SECONDS
+    AWAKE_NS = 1790 * NS  # the sender keeps the speakers this long in a pause, see relay.Receiver.PAUSE_SECONDS
     RELEASE_NS = 7 * NS  # and this long after a stop
     STARTING_NS = 6 * NS  # an iPhone's sound comes this long after a button at most
     LATE_NS = 2 * NS  # and it may still tell the pause that was before that button
