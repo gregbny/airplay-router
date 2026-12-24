@@ -33,7 +33,7 @@ def faded(sound, start=0.0, end=0.0):
 
 
 class ResumeTest(unittest.TestCase):
-    def play(self, resumed_at, pause=5.0, fades=(0, 0), silence=False):
+    def play(self, resumed_at, pause=5.0, fades=(0, 0), silence=False, hole=0):
         """The log, once a source that stopped at 6 s goes on from `resumed_at`."""
         lines, told = [], threading.Event()
         listener = resume.Resume(lambda source, line: (lines.append(line), told.set()))
@@ -52,7 +52,8 @@ class ResumeTest(unittest.TestCase):
         else:
             now += int(pause * NS)
         first = int(resumed_at * RATE)
-        send(faded(sound[first : first + 3 * RATE], start=fades[1]))
+        after = faded(sound[first : first + 3 * RATE], start=fades[1])
+        send(np.concatenate((after[: 2 * CHUNK], after[2 * CHUNK + int(hole * RATE) :])))
         told.wait(1)
         return lines
 
@@ -63,10 +64,14 @@ class ResumeTest(unittest.TestCase):
                 self.assertIn("sends nothing again", line)
 
     def test_a_source_that_sends_again(self):
-        for again, options in ((2, {}), (1.3, {"fades": (0.5, 0.3)}), (0.4, {}), (2, {"silence": True}), (3.5, {})):
+        for again, options in ((2, {}), (1.3, {"fades": (0.5, 0.3)}), (0.5, {}), (2, {"silence": True}), (3.5, {})):
             with self.subTest(again, **options):
                 line, = self.play(6 - again, **options)
                 self.assertAlmostEqual(int(line.split(" ms")[0].split()[-1]), again * 1000, delta=2)
+
+    def test_a_hole_in_what_it_sends_again(self):
+        line, = self.play(4, hole=0.25)
+        self.assertRegex(line, r"its last (1999|2000|2001) ms then 1(749|750|751) ms")
 
     def test_nothing_is_told_without_a_pause(self):
         self.assertEqual(self.play(6, pause=0.2), [])

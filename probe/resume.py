@@ -21,27 +21,33 @@ def mono(audio):
     return np.diff(samples, prepend=samples[:1])
 
 
-def sent_again(before, after, shortest=0.1):
-    """(seconds, likeness): the end of `before` that `after` starts with, whatever their fades."""
+def sent_again(before, after, window=0.15, alike=0.8):
+    """How much of the end of `before` comes again in `after`: [(seconds, likeness)] for each short window
+    of `after` found in `before`. One by one: fades change little in each, and a hole between two may hide."""
     import numpy as np
 
-    a, b = mono(before), mono(after)
-    size = 1 << (len(a) + len(b)).bit_length()
-    products = np.fft.irfft(np.fft.rfft(a, size) * np.conj(np.fft.rfft(b, size)), size)[: len(a)]
-    start = np.arange(len(a))  # in `before`, where `after` would start
-    common = np.minimum(len(a) - start, len(b))
-    of_a, of_b = (np.concatenate(([0.0], np.cumsum(x * x))) for x in (a, b))
-    energy = np.sqrt(np.maximum(of_a[start + common] - of_a[start], 1.0) * np.maximum(of_b[common], 1.0))
-    likeness = np.where(common >= shortest * RATE / STEP, products / energy, 0)
-    best = int(likeness.argmax())
-    return (len(a) - best) * STEP / RATE, float(likeness[best])
+    a, size = mono(before), int(window * RATE / STEP)
+    if len(a) < size:
+        return []
+    length = 1 << (len(a) + size).bit_length()
+    spectrum = np.fft.rfft(a, length)
+    energy = np.concatenate(([0.0], np.cumsum(a * a)))
+    energy = energy[size:] - energy[:-size]
+    b, found = mono(after), []
+    for at in range(0, len(b) - size + 1, size):
+        part = b[at : at + size]
+        products = np.fft.irfft(spectrum * np.conj(np.fft.rfft(part, length)), length)[: len(energy)]
+        likeness = products / np.sqrt(np.maximum(energy, size) * max(float(part @ part), size))
+        best = int(likeness.argmax())
+        if likeness[best] >= alike:
+            found.append(((len(a) - best + at) * STEP / RATE, float(likeness[best])))
+    return found
 
 
 class Resume:
     KEPT = 40  # chunks of 100 ms: a source sends 2 s ahead, and tells its pause late
     PIECE = 10
     PAUSE_NS = NS // 2
-    ALIKE = 0.75
 
     def __init__(self, log):
         self.log = log
@@ -69,8 +75,12 @@ class Resume:
     def tell(self, old, new, pause):
         if len(old) < RATE * FRAME // 2:
             return
-        seconds, likeness = sent_again(old, new)
-        what = f"sends again its last {seconds * 1000:.0f} ms" if likeness >= self.ALIKE else "sends nothing again"
-        line = f"after {pause / NS:.1f} s without sound, the source {what} (likeness {likeness:.2f})"
+        found, parts = sent_again(old, new), []
+        for seconds, _ in found:
+            if not parts or abs(parts[-1] - seconds) > 0.003:
+                parts.append(seconds)
+        what = " then ".join(f"{p * 1000:.0f} ms" for p in parts)
+        what = f"sends again its last {what} ({len(found)} parts alike)" if parts else "sends nothing again"
+        line = f"after {pause / NS:.1f} s without sound, the source {what}"
         self.told.append(f"{time.strftime('%H:%M:%S')} {line}")
         self.log("resume", line)
