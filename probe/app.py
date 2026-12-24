@@ -680,13 +680,16 @@ def write_receiver_config():
     # blockaudio without a reader (no SENDER): the audio is thrown away, nothing is played.
     # The sender's volume goes to the speakers, so the audio itself is left at full scale.
     lead = RELAY_LEAD if SENDER else 0.1
-    # The long decoded buffer lets the lead of buffered streams be measured up to 5 seconds.
+    # At a pause of a buffered stream shairport-sync throws away what it has decoded, and an iPhone doesn't
+    # send it again: that much is missing when it plays again. So no more than the relay needs. Without a
+    # relay a long one lets the lead be measured, up to 5 seconds.
+    decoded = lead + 0.3 if SENDER else 5.0
     Path("/etc/shairport-sync.conf").write_text(
         f'general = {{\n  name = "{quote(NAME)[:50]}";\n  port = {AIRPLAY_PORT};\n'
         '  output_backend = "blockaudio";\n  mdns_backend = "avahi";\n'
         '  ignore_volume_control = "yes";\n'
         f"  audio_backend_buffer_desired_length_in_seconds = {lead};\n"
-        "  audio_decoded_buffer_desired_length_in_seconds = 5.0;\n};\n"
+        f"  audio_decoded_buffer_desired_length_in_seconds = {decoded:.1f};\n}};\n"
         f'blockaudio = {{ name = "/run/probe/audio"; output_format = "S16_LE"; output_rate = {relay.RATE}; }};\n'
     )
 

@@ -266,6 +266,19 @@ ask(OWNTONE + "/api/player/play", "PUT")
 wait("what the source sends after a pause", lambda: len(resumes()) > before, 10)
 print("\n".join(resumes()), flush=True)
 assert "again its last" in resumes()[-1], "OwnTone sends again what a paused speaker has not played: not recognised"
+
+# The same with a buffered stream, as YouTube on an iPhone sends it
+ask(OWNTONE + "/api/player/stop", "PUT")
+ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"selected": False})
+subprocess.run(["docker", "exec", "owntone", "sh", "-c", f"mkdir -p /run/buffered && touch /run/buffered/{speaker['id']}"], check=True)
+time.sleep(2)
+ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"selected": True})
+ask(OWNTONE + "/api/queue/clear", "PUT")
+ask(f"{OWNTONE}/api/queue/items/add?uris={bursts[0]['uri']}&playback=start", "POST")
+wait("a buffered source", lambda: ask(PROBE + "/api/state")["sessions"][-1]["type"] == "buffered", 20)
+time.sleep(8)
+compare("buffered source", 14)
+print(ask(PROBE + "/api/state")["sessions"][-1], flush=True)
 ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 with urllib.request.urlopen(SENDER + "/report.txt", timeout=5) as response:
