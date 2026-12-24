@@ -67,7 +67,7 @@ def check(what, kept=True, **settings):
         assert max(map(abs, errors)) < 6, errors
         assert max(late, default=0) < (0.3 if kept else 1.2), "the pause is late"  # the other plays what it has
         assert numbers == list(range(numbers[0], numbers[0] + len(numbers))) or not kept, f"holes: {numbers}"
-        if not settings.get("eq"):
+        if not any(settings.get("eq", [])):
             assert all(abs(loud - 3000 - 1000 * (n % 20)) < 300 for n, (_, loud) in zip(numbers, here)), "not the sound expected"
         if i:
             assert first < (1.3 if kept else 2.3), "the sound comes back late"
@@ -76,6 +76,6 @@ def check(what, kept=True, **settings):
 check("kept")
 ask("/api/sound", {"on": True})
 check("with an equalizer", eq=[3, 0, 0, 0, -3])
-check("a speaker that can't keep it", kept=False, buffered=False)
+check("a speaker that can't keep it", kept=False, buffered=False, eq=[0] * 5)
 PY
 docker logs sender 2>&1 | grep -E "sender: |plays buffered" | tail -n 30
