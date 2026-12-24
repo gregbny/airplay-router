@@ -23,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 
 python3 - "$work/media" <<'PY'
-import math, struct, sys, wave
+import math, random, struct, sys, wave
 with wave.open(sys.argv[1] + "/tone.wav", "wb") as f:
     f.setparams((2, 2, 44100, 0, "NONE", ""))
     f.writeframes(b"".join(struct.pack("<hh", *[int(3000 * math.sin(i * 0.06))] * 2) for i in range(44100 * 60)))
@@ -31,6 +31,10 @@ with wave.open(sys.argv[1] + "/bursts.wav", "wb") as f:  # 0.2 s every 3 s, the 
     f.setparams((2, 2, 44100, 0, "NONE", ""))
     f.writeframes(b"".join(struct.pack("<hh", *[int(a * math.cos(i * 0.06)) if 66150 <= i % 132300 < 74970 else 0 for a in (12000, 6000)])
                            for i in range(44100 * 180)))
+with wave.open(sys.argv[1] + "/noise.wav", "wb") as f:  # never twice the same
+    f.setparams((2, 2, 44100, 0, "NONE", ""))
+    noise = random.Random(1)
+    f.writeframes(b"".join(struct.pack("<hh", *[noise.randrange(-2000, 2000)] * 2) for i in range(44100 * 40)))
 PY
 
 docker network create airplay-test >/dev/null
@@ -246,6 +250,21 @@ time.sleep(5)
 if int(os.environ.get("SOAK") or 0):  # does the error settle or grow?
     ask(OWNTONE + "/api/player/repeat?state=single", "PUT")
     compare("soak", int(os.environ["SOAK"]))
+
+def resumes():
+    with urllib.request.urlopen(PROBE + "/report.txt", timeout=5) as response:
+        return [l for l in response.read().decode().split("--- what the source sends after a pause ---")[1].split("---")[0].splitlines() if l]
+
+noise = wait("the noise", lambda: ask(OWNTONE + "/api/search?type=tracks&query=noise")["tracks"]["items"])
+ask(OWNTONE + "/api/queue/clear", "PUT")
+ask(f"{OWNTONE}/api/queue/items/add?uris={noise[0]['uri']}&playback=start", "POST")
+time.sleep(8)
+before = len(resumes())
+ask(OWNTONE + "/api/player/pause", "PUT")
+time.sleep(4)
+ask(OWNTONE + "/api/player/play", "PUT")
+wait("what the source sends after a pause", lambda: len(resumes()) > before, 10)
+print("\n".join(resumes()), flush=True)
 ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 with urllib.request.urlopen(SENDER + "/report.txt", timeout=5) as response:
