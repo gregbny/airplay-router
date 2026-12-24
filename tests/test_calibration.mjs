@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { compare, correction, levels, listen, moves, stability } from "../probe/calibration.mjs";
+import { compare, correction, equalizers, levels, listen, moves, stability, timbre } from "../probe/calibration.mjs";
 
 const python = code => execFileSync("python3", ["-c", `import json, sys; sys.path.insert(0, sys.argv[1]); import calibration as c; ${code}`,
   fileURLToPath(new URL("../probe", import.meta.url))], { maxBuffer: 1 << 26 });
@@ -146,4 +146,32 @@ test("how far the speakers move between recordings, even where an echo hides whe
   const [wiimToo, changed, same] = moves([recordings[0], listen(other.out, other.rate, PLAN[3])], 0)[1];
   assert.deepEqual([wiimToo, changed], [0, null]);  // the room itself has changed: not measured
   near(same, 0, 0.15, "the others still are");
+});
+
+test("how they sound: the equalizer undoes what makes a speaker different, whatever its level and its delay", () => {
+  const plan = JSON.parse(python("print(json.dumps(c.plan(3, True)))")), rate = 44100, room = [[7, 0.4], [13, -0.3], [31, 0.25], [58, -0.15]];
+  const filtered = (x, eq) => JSON.parse(python(`print(json.dumps(c.sound.filters(${JSON.stringify(eq)})))`)).reduce((y, [b0, b1, b2, a1, a2]) => {
+    let p = 0, q = 0;
+    return y.map(v => { const w = b0 * v + p; p = b1 * v - a1 * w + q; q = b2 * v - a2 * w; return w; });
+  }, x);
+  const given = [[0, 6, 0, 3, 0], [-12, 0, -4, 0, 4], [0, 0, 0, 0, 0]], out = new Float32Array(Math.round(40.5 * rate));
+  given.forEach((eq, k) => {
+    const bytes = python(`sys.stdout.buffer.write(c.track(${k}, 3, True))`);
+    const y = filtered(Float64Array.from({ length: bytes.length / 4 }, (_, i) => bytes.readInt16LE(i * 4) / 32768), eq);
+    for (const [ms, gain] of [[0, 1], ...room]) {
+      const at = Math.round((0.7 + (4 * k + ms) / 1000) * rate);
+      for (let i = 0; i < y.length && at + i < out.length; i++) out[at + i] += y[i] * gain * [0.3, 0.15, 0.4][k];
+    }
+  });
+  for (let i = 0; i < out.length; i++) out[i] += 0.001 * gauss() + 0.01 * Math.sin(2 * Math.PI * 50 * i / rate);
+  const heard = timbre(out, rate, plan, listen(out, rate, plan)), [one, two, itself] = equalizers([heard, heard], 2, plan.tone);
+  assert.equal(itself, null);
+  assert(one.before > 1.4 && one.after < 0.8, `${one.before} -> ${one.after}`);
+  near(one.eq[1] - one.eq[2], -5, 1.5, "250 Hz against 1 kHz"); near(one.eq[3] - one.eq[2], -2.5, 1.5, "4 kHz");
+  assert.equal(two.eq[0], 0);  // a small speaker without bass is not pushed
+  near(two.eq[2] - two.eq[1], 4, 1.5, "1 kHz");
+  assert(two.after < two.before - 0.5);
+  const [same] = equalizers([[heard[2], heard[2]]], 1, plan.tone);
+  assert.deepEqual(same.eq, [0, 0, 0, 0, 0]);
+  assert.deepEqual(equalizers([[null, heard[2]]], 1, plan.tone)[0], null);
 });

@@ -7,6 +7,7 @@ not together: a loud speaker would hide a faint one. Nothing reconnects between 
 import math
 from array import array
 
+import sound
 from relay import RATE
 
 # The frequency goes up and down between LOW and HIGH in so many straight lines, starting from HIGH if
@@ -19,6 +20,13 @@ AMPLITUDE = 0.2  # of full scale: 14 dB below the loudest music
 SLOT = 0.7  # from one speaker's sweep to the next one's
 ROUNDS = 5
 SHIFT = 0.1  # each round is longer than the one before: a delay of a whole round can't look right
+
+# To compare how the speakers sound, not only when: slow sweeps after the others, and thirds of an octave
+TONE_LOW, TONE_HIGH = 50, 18000
+TONE_SECONDS = 3
+TONE_TAIL = 0.8
+TONE_ROUNDS = 2
+THIRDS = [round(1000 * 2 ** (n / 3), 1) for n in range(-12, 13)]  # 62.5 Hz to 16 kHz
 
 
 def sweep(legs, rate=RATE):
@@ -40,21 +48,49 @@ def times(speakers):
             for k in range(speakers)]
 
 
-def seconds(speakers):
-    return times(speakers)[-1][-1] + SLOT
+def tones(speakers):
+    """When each speaker's long sweeps start, and when nobody plays, for the noise."""
+    first, slot = times(speakers)[-1][-1] + SLOT, TONE_SECONDS + TONE_TAIL
+    starts = [[first + (r * speakers + k) * slot for r in range(TONE_ROUNDS)] for k in range(speakers)]
+    return starts, first + TONE_ROUNDS * speakers * slot
 
 
-def track(k, speakers):
+def tone():
+    """One slow sweep through all that is heard, as long in each octave."""
+    count, octaves = round(TONE_SECONDS * RATE), math.log(TONE_HIGH / TONE_LOW)
+    scale = 2 * math.pi * TONE_LOW * TONE_SECONDS / octaves
+    return [math.sin(scale * (math.exp(octaves * i / count) - 1)) * min(1, i / RATE / FADE, (count - i) / RATE / FADE)
+            for i in range(count)]
+
+
+def seconds(speakers, tone=False):
+    return tones(speakers)[1] + TONE_SECONDS + TONE_TAIL if tone else times(speakers)[-1][-1] + SLOT
+
+
+def track(k, speakers, with_tone=False):
     """What the speaker number k of so many plays: 16 bits, stereo, both sides alike."""
-    audio = array("h", bytes(round(seconds(speakers) * RATE) * 4))
-    one = array("h", (round(s * AMPLITUDE * 32767) for s in sweep(LEGS[k]) for _ in range(2)))
-    for start in times(speakers)[k]:
-        at = round(start * RATE) * 2
-        audio[at : at + len(one)] = one
+    audio = array("h", bytes(round(seconds(speakers, with_tone) * RATE) * 4))
+
+    def put(samples, starts):
+        one = array("h", (round(s * AMPLITUDE * 32767) for s in samples for _ in range(2)))
+        for start in starts:
+            at = round(start * RATE) * 2
+            audio[at : at + len(one)] = one
+
+    put(sweep(LEGS[k]), times(speakers)[k])
+    if with_tone:
+        put(tone(), tones(speakers)[0][k])
     return audio.tobytes()
 
 
-def plan(speakers):
+def plan(speakers, with_tone=False):
     """What calibration.mjs needs."""
-    return {"low": LOW, "high": HIGH, "seconds": SECONDS, "fade": FADE,
+    plan = {"low": LOW, "high": HIGH, "seconds": SECONDS, "fade": FADE,
             "sweeps": [{"legs": LEGS[k], "times": times(speakers)[k]} for k in range(speakers)]}
+    if with_tone:
+        starts, quiet = tones(speakers)
+        # what 1 dB of each band of the equalizer does at each frequency, in dB
+        shapes = [[round(sound.response([sound.biquad(kind, frequency, 4)], f) / 4, 4) for f in THIRDS] for kind, frequency in sound.BANDS]
+        plan["tone"] = {"low": TONE_LOW, "high": TONE_HIGH, "seconds": TONE_SECONDS, "tail": TONE_TAIL, "times": starts, "quiet": quiet,
+                        "thirds": THIRDS, "bands": [frequency for _, frequency in sound.BANDS], "shapes": shapes}
+    return plan

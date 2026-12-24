@@ -219,3 +219,65 @@ export function levels(compared, ours = compared.map(() => true)) {
   const quietest = Math.min(...known);
   return compared.map((one, k) => !ours[k] ? null : Math.max(-24, Math.round((quietest - one.level) * 2) / 2));
 }
+
+// ---- How they sound: each speaker compared with the reference, and the equalizer that brings it closer.
+// The microphone's own colour is the same for all: it goes away in the comparison.
+
+const CLEAR = 4;         // times the noise: below this nothing is said of a frequency
+const EAR = [160, 12500]; // Hz: below, small speakers can't follow, and above a microphone only hears what faces it
+const GAINS = [[-8, 0], [-8, 4], [-8, 4], [-8, 4], [-8, 4]];  // dB: to amplify the bass would only strain a small speaker
+const CAUTION = 0.15;    // the least gain that explains the difference, rather than the last tenth of a dB
+
+// For each speaker its power (dB) in each third of an octave, null where the noise covers it
+export function timbre(recording, rate, plan, heard) {
+  const { tone } = plan, octaves = Math.log(tone.high / tone.low), third = Math.log(2) / 3;
+  const when = f => tone.seconds * Math.log(f / tone.low) / octaves;  // the sweep goes through f
+  const power = (at, f) => {  // only while the sweep is around f, and the room answers
+    const from = Math.max(0, Math.round((at + when(f / 2 ** (1 / 6)) - 0.03) * rate)), n = Math.round((tone.seconds * third / octaves + 0.03 + 0.35) * rate);
+    if (from + n > recording.length) return null;
+    const size = 2 ** Math.ceil(Math.log2(n)), re = new Float64Array(size), im = new Float64Array(size), edge = 0.01 * rate;
+    for (let i = 0; i < n; i++) re[i] = recording[from + i] * Math.min(1, i / edge, (n - i) / edge);
+    fft(re, im);
+    let sum = 0;
+    for (let i = Math.ceil(f / 2 ** (1 / 6) * size / rate); i < f * 2 ** (1 / 6) * size / rate; i++) sum += (re[i] ** 2 + im[i] ** 2) / size;
+    return sum;
+  };
+  const delays = heard.map(s => s.heard ? median(s.arrivals.filter(a => a !== null)) : null), any = median(delays.filter(d => d !== null));
+  return heard.map((_, k) => delays[k] === null ? null : tone.thirds.map(f => {
+    const all = tone.times[k].map(at => power(at + delays[k], f)), noise = power(tone.quiet + any, f);
+    if (noise === null || all.includes(null)) return null;
+    const mean = all.reduce((a, b) => a + b) / all.length;
+    return mean > CLEAR * noise ? 10 * Math.log10(mean - noise) : null;
+  }));
+}
+
+// `heard`: what timbre() gave, for each place of the microphone. For each speaker: the equalizer's gains (dB), and how
+// far it is from the reference (dB) before and after. Its level isn't a matter for the equalizer. Null: not known.
+export function equalizers(heard, reference, { thirds, shapes }) {
+  return heard[0].map((_, k) => {
+    if (k == reference) return null;
+    const missing = thirds.map((_, i) => {  // on average over the places
+      const known = heard.filter(place => place[k] && place[reference] && place[k][i] !== null && place[reference][i] !== null).map(place => place[reference][i] - place[k][i]);
+      return known.length ? known.reduce((a, b) => a + b) / known.length : null;
+    });
+    const used = thirds.map((f, i) => i).filter(i => missing[i] !== null && thirds[i] >= EAR[0] && thirds[i] <= EAR[1]);
+    if (used.length < 12) return null;
+    const mean = list => list.reduce((a, b) => a + b, 0) / list.length;
+    const left = gains => {
+      const rest = missing.map((m, i) => m === null ? null : m - gains.reduce((sum, g, b) => sum + g * shapes[b][i], 0)), level = mean(used.map(i => rest[i]));
+      return rest.map(r => r === null ? null : r - level);
+    };
+    const gains = shapes.map(() => 0);
+    for (let turn = 0; turn < 200; turn++) shapes.forEach((shape, b) => {
+      const rest = left(gains), own = mean(used.map(i => shape[i]));
+      // Below what the ear is asked about, only a bass that is too strong counts
+      const all = [...used, ...missing.keys()].filter((i, n) => n < used.length || (missing[i] !== null && thirds[i] < EAR[0] && (rest[i] < 0 || gains[0] < 0)));
+      let up = 0, down = CAUTION;
+      for (const i of all) { const s = shape[i] - own; up += s * rest[i]; down += s * s; }
+      gains[b] = Math.max(GAINS[b][0], Math.min(GAINS[b][1], gains[b] + (up - CAUTION * gains[b]) / down));
+    });
+    const eq = gains.map(g => Math.round(g * 2) / 2 + 0), far = rest => Math.sqrt(mean(used.map(i => rest[i] ** 2)));
+    const before = far(left(eq.map(() => 0))), after = far(left(eq));
+    return { eq: before - after < 0.3 ? eq.map(() => 0) : eq, before, after: before - after < 0.3 ? before : after, missing: left(eq.map(() => 0)) };
+  });
+}

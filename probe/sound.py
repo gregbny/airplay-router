@@ -42,16 +42,17 @@ def filters(*gains):
     return [biquad(kind, frequency, gain) for eq in gains for (kind, frequency), gain in zip(BANDS, eq) if abs(gain) >= 0.05]
 
 
+def response(coefficients, frequency):
+    """What these filters do to this frequency, in dB."""
+    z, gain = cmath.exp(-2j * math.pi * frequency / RATE), 1
+    for b0, b1, b2, a1, a2 in coefficients:
+        gain *= abs((b0 + b1 * z + b2 * z * z) / (1 + a1 * z + a2 * z * z))
+    return 20 * math.log10(gain) if gain else -120
+
+
 def peak(coefficients):
     """The most these filters amplify, in dB."""
-    most = 0
-    for i in range(200):
-        z = cmath.exp(-2j * math.pi * 20 * 1000 ** (i / 199) / RATE)
-        gain = 1
-        for b0, b1, b2, a1, a2 in coefficients:
-            gain *= abs((b0 + b1 * z + b2 * z * z) / (1 + a1 * z + a2 * z * z))
-        most = max(most, gain)
-    return 20 * math.log10(most) if most else -120
+    return max(response(coefficients, 20 * 1000 ** (i / 199)) for i in range(200))
 
 
 def plan(speakers, eq=FLAT):

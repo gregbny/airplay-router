@@ -265,6 +265,42 @@ class InputsTest(unittest.TestCase):
             expected = music[:size] + before + music
             self.assertEqual(heard[: len(expected) - size], expected[: len(expected) - size])
 
+    def test_caldera_is_not_held_up_by_a_pause_and_stays_paused(self):
+        self.router.awake_until = time.monotonic_ns() + 10**12
+        caldera, size = inputs.Caldera(self.router, 0), inputs.Caldera.CHUNK
+        caldera.address, answers = "10.0.0.3", []
+
+        def player(path, **_):
+            answers.append(path)
+            raise TimeoutError("timed out")
+
+        caldera.player = player
+        music = [bytes([1 + i]) * size for i in range(40)]
+        taken = []
+
+        def play():
+            for chunk in [*music[:16], *[bytes(size)] * 30, *music[16:]]:
+                caldera.feed(chunk)
+                taken.append(time.monotonic())
+        threading.Thread(target=play, daemon=True).start()
+        until(lambda: len(taken) >= 14)
+        caldera.hold()
+        heard = len(self.forwarder.audio())
+        threading.Thread(target=caldera.watch, daemon=True).start()
+        before = len(taken)
+        time.sleep(2)
+        self.assertTrue(15 <= len(taken) - before <= 24, len(taken) - before)  # the pace of the sound: neither stuck nor racing
+        self.assertTrue(answers)  # it doesn't answer: that isn't a reason to play again
+        self.assertTrue(caldera.paused)
+        self.assertEqual(len(self.forwarder.audio()), heard)
+        caldera.go()
+        until(lambda: len(self.forwarder.audio()) >= heard + 15)
+        sent = [body[0] for *_, body in self.forwarder.audio()]
+        self.assertNotIn(0, sent)
+        again = sent[heard:]
+        self.assertEqual(again, list(range(again[0], again[0] + len(again))))  # nothing lost, no hole
+        self.assertLessEqual(again[0], sent[heard - 1] + 1)
+
     def test_airplay_titles_come_in_pieces(self):
         airplay, key = self.router.airplay_source, "kMRMediaRemoteNowPlayingInfo"
         airplay.event("now", {key + "Title": "A", key + "Artist": "B", key + "Duration": 10.0, key + "ElapsedTime": 2.5})

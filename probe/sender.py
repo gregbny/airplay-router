@@ -219,10 +219,10 @@ class Sender:
             raise ValueError("profile")
         self.save()
 
-    def calibrate(self, volume, before=None, more=False):
+    def calibrate(self, volume, before=None, more=False, tone=False):
         """Each chosen speaker plays its own sweeps, once: something else listens, see calibration.html.
         `before`: "pause" or "reconnect" first, to see whether they then start at the same time as before,
-        or "nothing". `more`: another one follows, the volume stays."""
+        or "nothing". `more`: another one follows, the volume stays. `tone`: slow sweeps too, to compare how they sound."""
         with self.lock:
             chosen = [s for s in self.speakers() or [] if s["selected"]]
             if not 2 <= len(chosen) <= len(calibration.LEGS):
@@ -241,13 +241,13 @@ class Sender:
                 self.reconnect({s["id"] for s in chosen}, volume)
             elif before == "pause":  # they stop, then start again for the test sounds
                 self.ask(f"/api/player/cut?until_ns={time.monotonic_ns()}", "PUT")
-            seconds = calibration.seconds(len(chosen))
+            seconds = calibration.seconds(len(chosen), tone)
             lead = SHORT_LEAD if before in ("pause", "nothing") else CALIBRATION_LEAD
             at = time.monotonic_ns() + lead * 1_000_000_000
             self.calibration = {"at_ns": at, "seconds": seconds, "speakers": [s["id"] for s in chosen],
-                                "plan": calibration.plan(len(chosen))}
+                                "plan": calibration.plan(len(chosen), tone)}
             for k, speaker in enumerate(chosen):
-                (CALIBRATION_DIR / speaker["id"]).write_bytes(struct.pack("=q", at) + calibration.track(k, len(chosen)))
+                (CALIBRATION_DIR / speaker["id"]).write_bytes(struct.pack("=q", at) + calibration.track(k, len(chosen), tone))
             end = threading.Timer(lead + seconds + (MORE_SECONDS if more else 0), self.end_calibration, [at])
             end.daemon = True
             end.start()
@@ -419,7 +419,7 @@ class Sender:
         elif path == "/api/calibration" and type(values.get("measured")) is str:  # for the report
             self.add_log("sender", "calibration: " + " ".join(values["measured"].split())[:4000])
         elif path == "/api/calibration" and type(values.get("volume")) is int and 0 < values["volume"] <= 60:
-            self.calibrate(values["volume"], values.get("before"), values.get("more") is True)
+            self.calibrate(values["volume"], values.get("before"), values.get("more") is True, values.get("tone") is True)
         else:
             return False
         return True

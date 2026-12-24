@@ -190,7 +190,16 @@ steady({name: resumed(one) for name, one in listening.heard().items()})
 print("A pause from the phone, known later", flush=True)
 player("playback/pause")
 wait("the pause is known", lambda: ask(PROBE + "/api/now")["state"] == "paused")
-time.sleep(3)
+time.sleep(2)
+silence, slowest = Listening(12), 0
+for _ in range(10):  # held up by the router, it would answer nobody after a few seconds, and the sound came back by itself
+    asked = time.monotonic()
+    assert 'state="paused"' in player("timeline/poll", wait=0)
+    slowest = max(slowest, time.monotonic() - asked)
+    time.sleep(1)
+assert not any(one["last"] for one in silence.heard().values()), "a sound during the pause"
+print(f"  Caldera answers in {slowest * 1000:.0f} ms at most during its pause", flush=True)
+assert slowest < 1.5 and "what it plays is unknown: TimeoutError" not in logs("probe")
 listening = Listening(14)
 player("playback/play")
 steady({name: resumed(one) for name, one in listening.heard().items()})

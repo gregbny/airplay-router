@@ -322,10 +322,13 @@ class Music(Playing):
                 generation = self.generation
             if generation != self.generation:  # skipped since it was read
                 return
-            self.queue.append(audio)
+            if audio:
+                self.queue.append(audio)
             while self.queue and generation == self.generation:
                 now = time.monotonic_ns()
                 if self.paused:
+                    if not self.full():
+                        break
                     self.changed.wait()
                     continue
                 if self.head < now + self.MIN_LEAD_NS:
@@ -340,6 +343,10 @@ class Music(Playing):
                 self.head += duration(chunk)
                 while self.sent and self.sent[0][0] < now:
                     self.sent.popleft()
+
+    def full(self):
+        """In a pause, whether the source must wait too: always, here."""
+        return True
 
     def hold(self):
         """A pause: what isn't heard yet will be, after it."""
@@ -631,6 +638,7 @@ class Caldera(Music):
     PLAYER_PORT = 32500
     ARTWORK_PORT = 32501  # of run.py, in that container
     JOIN_BYTES = 2 * relay.RATE * relay.FRAME
+    KEPT_BYTES = 5 * relay.RATE * relay.FRAME  # in a pause: 1.3 s that were not heard, and the start of what follows
     SILENCE = bytes(64 * relay.FRAME)  # music has no such run of zeros, unless it is silent too
     HEADERS = {"X-Plex-Client-Identifier": "airplay-router", "X-Plex-Device-Name": "airplay-router"}
 
@@ -641,6 +649,7 @@ class Caldera(Music):
         self.command = 0
         self.joining = 0  # bytes in which the silence of a pause is still to be found
         self.silent = False  # and it has begun
+        self.asked = threading.Event()  # an order was given: see at once what it changed
 
     def hold(self):
         """Caldera plays silence in its pauses, and one from the phone is known half a second late: that silence
@@ -659,13 +668,22 @@ class Caldera(Music):
             self.joining = self.JOIN_BYTES
 
     def feed(self, audio, generation=None):
+        """In a pause its sound is still taken, at the pace it plays: held up, Caldera soon answers nobody any more,
+        neither us nor the phone."""
+        length = duration(audio)
         if self.joining > 0:
             audio = self.join(audio)
-        if audio:
-            super().feed(audio, generation)
+        super().feed(audio, generation)
+        with self.changed:
+            if self.paused:
+                self.changed.wait(length / NS)
+
+    def full(self):
+        return sum(map(len, self.queue)) >= self.KEPT_BYTES
 
     def join(self, audio):
-        self.joining -= len(audio)
+        if not self.paused:
+            self.joining -= len(audio)
         start = 0 if self.silent else audio.find(self.SILENCE)
         if start < 0:
             return audio
@@ -712,7 +730,8 @@ class Caldera(Music):
     def watch(self):
         failed = False
         while True:
-            time.sleep(0.5)
+            self.asked.wait(0.5)
+            self.asked.clear()
             if not self.address:
                 continue
             try:
@@ -722,8 +741,11 @@ class Caldera(Music):
                 if not failed:
                     self.router.log("caldera", f"what it plays is unknown: {error!r}")
                 failed = True
-                self.go()  # never stay silent for want of an answer
-                time.sleep(3)
+                with self.changed:
+                    waiting = self.full()
+                if waiting:
+                    self.go()  # it plays: never stay silent for want of an answer. In a real pause, stay so
+                time.sleep(1)
 
     def timeline(self, answer):
         found = [t for t in ElementTree.fromstring(answer).iter("Timeline") if t.get("type") == "music"]
@@ -763,5 +785,6 @@ class Caldera(Music):
         try:
             if self.address:
                 self.player("playback/" + path)
+                self.asked.set()
         except OSError as error:
             self.router.log("caldera", f"{action} refused: {error}")

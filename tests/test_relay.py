@@ -380,6 +380,12 @@ class SenderTest(unittest.TestCase):
         self.sender.post("/api/calibration", {"volume": 30, "before": "pause", "more": True})
         self.assertTrue(cuts[0].startswith("/api/player/cut?until_ns="))
         self.assertFalse([p for p in self.puts if p[1] != {"volume": 30}])  # it stays between two measures
+        self.sender.post("/api/calibration", {"volume": 30, "tone": True})  # slow sweeps too, to compare how they sound
+        state = self.sender.state()["calibration"]
+        size = {len((folder / i).read_bytes()) for i in state["speakers"]}
+        self.assertEqual(size, {8 + round(state["seconds"] * relay.RATE) * relay.FRAME})
+        self.assertEqual([len(state["plan"]["tone"][k]) for k in ("times", "shapes", "bands")], [2, 5, 5])
+        self.assertNotIn("tone", sender.calibration.plan(2))
         self.assertTrue(self.sender.post("/api/calibration", {"measured": "Salon 3\n ms"}))
         self.assertIn("calibration: Salon 3 ms", self.sender.log[-1])
 

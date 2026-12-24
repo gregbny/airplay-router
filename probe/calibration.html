@@ -29,18 +29,22 @@ button { font:inherit; padding:8px 14px; margin:6px 6px 0 0; border:1px solid va
   <section id="here" hidden>
     <p data-t="reference"></p><div id="speakers"></div>
     <label><span data-t="volume"></span><input id="volume" type="number" min="5" max="60" step="5" value="45"></label>
-    <button id="start" data-t="start"></button><button id="repeat" data-t="repeat"></button><button id="stop" data-t="stop" hidden></button><button id="apply" data-t="apply" hidden></button><button id="balance" data-t="balance" hidden></button>
+    <button id="start" data-t="start"></button><button id="repeat" data-t="repeat"></button><button id="tone" data-t="tone"></button><button id="stop" data-t="stop" hidden></button><button id="apply" data-t="apply" hidden></button><button id="balance" data-t="balance" hidden></button><button id="match" data-t="match" hidden></button>
     <p class="soft" data-t="repeatHelp"></p>
+    <p class="soft" data-t="toneHelp"></p>
     <p class="soft" id="balanceHelp" data-t="balanceHelp" hidden></p>
     <p id="status" role="status"></p>
   </section>
   <section><p class="soft" data-t="limits"></p><p class="soft" data-t="wiim"></p><a href="/" data-t="back"></a></section>
 </main>
 <script type="module">
-import { compare, correction, levels, listen, moves, stability } from "/calibration.mjs";
+import { compare, correction, equalizers, levels, listen, moves, stability, timbre } from "/calibration.mjs";
 const T = {
   en: { title:"Calibration", back:"Speakers", start:"Play the test sounds and listen", stop:"Stop", apply:"Set these delays and listen again",
     repeat:"Find out what makes the delay move", repeatHelp:"12 measures, about 5 minutes. 3 without touching anything: what the microphone is worth. 3 after a pause, 3 after a new connection: how far the speakers move. After each connection, one more: whether they correct themselves. Don't move the microphone meanwhile.",
+    tone:"Compare how they sound", toneHelp:"40 seconds of slow sweeps, to bring the other speakers closer to the reference with their equalizer. Do it again with the microphone moved by 50 cm, twice or three times: the page keeps the average. Stop anything that hums meanwhile.",
+    match:"Set these equalizers", matched:"The equalizers are set. They are on the speakers' page, where you can untick them to compare.", kept:"the setting that was saved but off is now 0, so that nothing else changes.",
+    sounds:"sound:", apart:"dB away from the reference", places:n => n > 1 ? `average of ${n} places` : "1 place", would:"with the equalizer below", close:"already close, nothing to set", noTone:"sound not measured: too quiet, or the room is too noisy", eq:"equalizer to set:",
     round:"Measure", nothing:"without touching anything", pause:"after a pause", reconnect:"after a new connection", later:"by itself, a little later", moves:"moves by", unknown:"not measured", notOurs:"its volume is set elsewhere: no level proposed",
     intro:"Each speaker plays a few short sweeps, in turn. The microphone tells which one is late, and which one is louder. Nothing is recorded or sent.",
     away:"A browser gives the microphone only to this computer's own pages. In the Terminal of the computer that has the microphone:",
@@ -59,6 +63,9 @@ const T = {
     "stop the music first":"Stop the music first.", "OwnTone isn't ready":"The sender isn't ready, try again." },
   fr: { title:"Calibration", back:"Enceintes", start:"Jouer les sons de test et écouter", stop:"Arrêter", apply:"Régler ces délais et réécouter",
     repeat:"Chercher ce qui fait bouger le délai", repeatHelp:"12 mesures, environ 5 minutes. 3 sans rien toucher : ce que vaut le micro. 3 après une pause, 3 après une nouvelle connexion : de combien les enceintes bougent. Après chaque connexion, une de plus : est-ce qu'elles se recalent toutes seules. Ne déplace pas le micro pendant ce temps.",
+    tone:"Comparer le timbre", toneHelp:"40 secondes de sons lents, pour rapprocher les autres enceintes de la référence avec leur égaliseur. Refais-le deux ou trois fois en déplaçant le micro de 50 cm : la page garde la moyenne. Coupe ce qui ronfle pendant ce temps.",
+    match:"Régler ces égaliseurs", matched:"Les égaliseurs sont réglés. Ils sont sur la page des enceintes, où tu peux les décocher pour comparer.", kept:"le réglage enregistré mais éteint passe à 0, pour ne rien changer d'autre.",
+    sounds:"timbre :", apart:"dB d'écart avec la référence", places:n => n > 1 ? `moyenne de ${n} endroits` : "1 endroit", would:"avec l'égaliseur ci-dessous", close:"déjà proche, rien à régler", noTone:"timbre pas mesuré : trop faible, ou pièce trop bruyante", eq:"égaliseur à régler :",
     round:"Mesure", nothing:"sans rien toucher", pause:"après une pause", reconnect:"après une nouvelle connexion", later:"toute seule, un peu plus tard", moves:"bouge de", unknown:"pas mesuré", notOurs:"son volume est réglé ailleurs : pas de niveau proposé",
     intro:"Chaque enceinte joue quelques sons brefs, à tour de rôle. Le micro dit laquelle est en retard, et laquelle est plus forte. Rien n'est enregistré ni envoyé.",
     away:"Un navigateur ne donne le micro qu'aux pages de l'ordinateur lui-même. Dans le Terminal de l'ordinateur qui a le micro :",
@@ -82,7 +89,7 @@ document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t
 $("command").textContent = `curl -fsS http://${location.host}/microphone.py | python3 - ${location.host}`;
 const number = (x, digits = 1) => x.toLocaleString(lang, { minimumFractionDigits:digits, maximumFractionDigits:digits });
 const say = text => $("status").textContent = text;
-let speakers = [], reference, results, todo = [], balance = null, stop, rounds = [];
+let speakers = [], reference, results, todo = [], balance = null, stop, rounds = [], heard = [], tonePlan, matches = null;
 const PHASES = ["nothing", "nothing", "nothing", "pause", "pause", "pause", "reconnect", "later", "reconnect", "later", "reconnect", "later"];
 
 async function ask(path, values) {
@@ -97,6 +104,8 @@ function show() {
   const measures = rounds.map(r => compare(r, speakers.findIndex(x => x.id == reference))), compared = measures.at(-1);
   const steady = rounds.length > 1 ? stability(rounds, PHASES.slice(0, rounds.length), speakers.findIndex(x => x.id == reference)) : [];
   balance = compared && levels(compared, speakers.map(s => s.follow));
+  const at = speakers.findIndex(x => x.id == reference);
+  matches = heard.length && at >= 0 ? equalizers(heard, at, tonePlan) : null;
   $("speakers").replaceChildren(...speakers.map((s, k) => {
     const div = document.createElement("div"), label = document.createElement("label"), radio = document.createElement("input"), name = document.createElement("span");
     div.className = "speaker"; name.className = "name"; name.textContent = s.name;
@@ -115,11 +124,17 @@ function show() {
     }
     if (steady[k] && s.id != reference) for (const [phase, spread] of Object.entries(steady[k].spreads))
       line(`${t[phase]} : ${spread === null ? t.unknown : `${t.moves} ${number(spread)} ms`}`);
+    if (matches && k != at) {
+      const one = matches[k], set = one?.eq.some(x => x);
+      line(`${t.sounds} ` + (!one ? t.noTone : `${number(one.before)} ${t.apart}, ${set ? `${number(one.after)} ${t.would}` : t.close} (${t.places(heard.length)})`));
+      if (set) line(`${t.eq} ` + one.eq.map((x, b) => `${tonePlan.bands[b] < 1000 ? `${tonePlan.bands[b]} Hz` : `${tonePlan.bands[b] / 1000} kHz`} ${x > 0 ? "+" : ""}${number(x)}`).join(" · "));
+    }
     if (compared && !s.follow) line(t.notOurs);
     else if (balance) line(`${t.level} ${number(balance[k])} dB (${t.now} ${number(s.level)})`);
     return div;
   }));
   $("apply").hidden = !todo.length;
+  $("match").hidden = !matches?.some(m => m?.eq.some(x => x));
   $("balance").hidden = $("balanceHelp").hidden = !balance?.some((level, k) => level !== null && level != speakers[k].level);
 }
 
@@ -129,6 +144,7 @@ function told() {
     + (one.error || `${number(one.delay)} ms ±${number(one.doubt)} ${one.level === null ? "" : `${number(one.level)} dB`}`)).join(", ");
   const moved = rounds.length > 1 ? moves(rounds, speakers.findIndex(x => x.id == reference)) : [];
   const lines = moved.length ? ["moves " + speakers.map((s, k) => `${s.name}: ${moved.map((m, n) => `${PHASES[n][0]}${m[k] === null ? "?" : number(m[k])}`).join(" ")}`).join(", ")] : [];
+  if (matches) lines.push("timbre " + speakers.map((s, k) => matches[k] && `${s.name}: eq ${matches[k].eq.join(" ")} ${number(matches[k].before)}->${number(matches[k].after)} dB, missing ${matches[k].missing.map(m => m === null ? "?" : Math.round(m)).join(" ")}`).filter(x => x).join(", ") + ` (${heard.length})`);
   return [...lines, ...rounds.map(of)].join(" | ");
 }
 
@@ -149,12 +165,12 @@ async function microphone() {
   return { label:track.label, processed:s.echoCancellation || s.noiseSuppression || s.autoGainControl, rate:context.sampleRate, chunks, close };
 }
 
-async function run(changes, count = 1) {
+async function run(changes, count = 1, tone = false) {
   let mic, playing = false;
   const stopped = new Promise((_, no) => stop = () => no(new Error("stopped")));
   stopped.catch(() => {});
   const wait = ms => Promise.race([stopped, new Promise(yes => setTimeout(yes, ms))]);
-  $("start").disabled = $("apply").disabled = $("repeat").disabled = true; $("stop").hidden = false;
+  $("start").disabled = $("apply").disabled = $("repeat").disabled = $("tone").disabled = true; $("stop").hidden = false;
   try {
     say(t.asking);
     mic = await microphone();
@@ -164,7 +180,8 @@ async function run(changes, count = 1) {
     for (let n = 1; n <= count; n++) {
       const which = count > 1 ? `${t.round} ${n}/${count}, ${t[PHASES[n - 1]]}. ` : "";
       playing = true;
-      const state = await Promise.race([stopped, ask("/api/calibration", { volume:Math.round(Number($("volume").value)), more:n < count, ...(n > 1 && { before:PHASES[n - 1] == "later" ? "nothing" : PHASES[n - 1] }) })]), c = state.calibration;
+      const state = await Promise.race([stopped, ask("/api/calibration", { volume:Math.round(Number($("volume").value)), more:n < count, ...(tone && { tone }), ...(n > 1 && { before:PHASES[n - 1] == "later" ? "nothing" : PHASES[n - 1] }) })]), c = state.calibration;
+      if (heard.length && c.speakers.join() != speakers.map(s => s.id).join()) heard = [];
       speakers = c.speakers.map(id => state.speakers.find(s => s.id == id));
       if (!speakers.some(s => s.id == reference)) reference = speakers[0].id;
       show();
@@ -180,6 +197,7 @@ async function run(changes, count = 1) {
       mic.chunks.reduce((at, x) => { recording.set(x, at); return at + x.length; }, 0);
       results = listen(recording, mic.rate, c.plan);
       rounds.push(results);
+      if (tone) { heard.push(timbre(recording, mic.rate, c.plan, results)); tonePlan = c.plan.tone; }
       show();
       if (n < count) await wait(500);
     }
@@ -190,7 +208,7 @@ async function run(changes, count = 1) {
     say(error.message.startsWith("choose") ? t.few : t[error.message] || `${error}`);
   }
   mic?.close();
-  $("start").disabled = $("apply").disabled = $("repeat").disabled = false; $("stop").hidden = true;
+  $("start").disabled = $("apply").disabled = $("repeat").disabled = $("tone").disabled = false; $("stop").hidden = true;
 }
 
 $("balance").onclick = async () => {
@@ -201,6 +219,21 @@ $("balance").onclick = async () => {
     say(t.balanced);
   } catch (error) { say(`${error}`); }
 };
+$("match").onclick = async () => {
+  try {
+    // What was saved but off would come on with the equalizers: the sound must change by them alone
+    const state = await ask("/api/state"), flat = tonePlan.bands.map(() => 0), kept = [];
+    if (!state.sound) {
+      for (const s of state.speakers) if (s.level || s.eq.some(x => x)) { await ask("/api/speaker", { id:s.id, level:0, eq:flat }); kept.push(s.name); }
+      if (state.eq.some(x => x)) await ask("/api/sound", { eq:flat });
+    }
+    for (const [k, s] of speakers.entries()) if (matches[k]) await ask("/api/speaker", { id:s.id, eq:matches[k].eq });
+    await ask("/api/sound", { on:true });
+    speakers.forEach(s => { if (kept.includes(s.name)) s.level = 0; });
+    say([t.matched, kept.length ? `${kept.join(", ")} : ${t.kept}` : ""].join(" "));
+  } catch (error) { say(`${error}`); }
+};
+$("tone").onclick = () => run([], 1, true);
 $("start").onclick = () => run([]);
 $("repeat").onclick = () => run([], PHASES.length);
 $("apply").onclick = () => run(todo);

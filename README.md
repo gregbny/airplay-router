@@ -142,6 +142,9 @@ A computer's microphone can tell how late each speaker is on the others, and whi
 
 A speaker may settle a little differently each time: **Find out what makes the delay move** measures 12 times,
 without touching anything, after a pause, after a new connection and a little later. It proposes the middle delay. The results also go to the sender's report.
+**Compare how they sound** adds 40 seconds of slow sweeps and proposes, for each speaker, the equalizer that brings
+it closer to the reference: never more than +4 dB, and no more bass than it has. The microphone needs no
+calibration, its own colour is the same for all. Repeat it with the microphone moved by 50 cm: the page averages.
 The first arrival counts, even if a wall sends back a louder one later. The page says so when it can't hear a
 speaker, or when the direct sound is too faint to be sure: move the microphone.
 The level is only a comparison between speakers at the volume of the test, from 500 Hz to 6 kHz: the room, the
