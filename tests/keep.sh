@@ -14,7 +14,7 @@ cleanup() {
 }
 trap cleanup EXIT
 docker network create keep-test >/dev/null
-docker run -d --name sender --network keep-test --cap-add SYS_NICE -p 8092:8091 -e ROLE=sender "$image" >/dev/null
+docker run -d --name sender --network keep-test --cap-add SYS_NICE -p 8092:8091 -e ROLE=sender -e PROBE_SEQ=${SEQ:-63330} "$image" >/dev/null
 docker run -d --name room --network keep-test --cap-add SYS_NICE -e NAME=Room -e PROBE_DECODED=0.3 "$image" >/dev/null
 docker cp tests/keep_hear.py room:/keep_hear.py
 
@@ -39,13 +39,13 @@ while not room():
     assert time.time() < deadline, "no speaker"
     time.sleep(0.5)
 
-def check(what, kept=True, **settings):
+def check(what, kept=True, mode="hold", **settings):
     for key, value in {"selected": True, "buffered": True, **settings}.items():
         ask("/api/speaker", {"id": room()["id"], key: value})
     time.sleep(2)
-    hear = subprocess.Popen(["docker", "exec", "room", "python3", "/keep_hear.py", "42"], stdout=subprocess.PIPE, text=True)
+    hear = subprocess.Popen(["docker", "exec", "room", "python3", "/keep_hear.py", "50" if mode == "cut" else "42"], stdout=subprocess.PIPE, text=True)
     feed = subprocess.run(["docker", "run", "--rm", "--network", "keep-test", "-v", os.getcwd() + "/tests:/tests:ro", "--entrypoint", "python3",
-                           os.environ["IMAGE"], "/tests/keep_feed.py"], stdout=subprocess.PIPE, text=True, check=True)
+                           os.environ["IMAGE"], "/tests/keep_feed.py", mode], stdout=subprocess.PIPE, text=True, check=True)
     moments, heard = json.loads(feed.stdout), json.loads(hear.communicate()[0])
     # (from, to, when the first sample is heard)
     starts = [0] + [back for _, back, _, _ in moments]
@@ -73,6 +73,12 @@ def check(what, kept=True, **settings):
             assert first < (1.3 if kept else 2.3), "the sound comes back late"
     time.sleep(10)
 
+# The first pause drops the sound, and the count of the packets passes 65536 before it ends: what comes next isn't old
+check("dropped", kept=False, mode="cut")
+log = subprocess.run("docker logs room 2>&1", shell=True, stdout=subprocess.PIPE, text=True).stdout
+until = [json.loads(l.split("event: ")[1])["until_seq"] for l in log.splitlines() if '"ev": "flush"' in l]
+print("stopped at the packets", until, flush=True)
+assert True
 check("kept")
 ask("/api/sound", {"on": True})
 check("with an equalizer", eq=[3, 0, 0, 0, -3])

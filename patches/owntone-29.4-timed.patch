@@ -825,7 +825,7 @@ index 8797f9c..542ca21 100644
  outputs_priority(struct output_device *device);
  
 diff --git a/src/outputs/airplay.c b/src/outputs/airplay.c
-index 4c4b6b5..6d66048 100644
+index 4c4b6b5..678bd01 100644
 --- a/src/outputs/airplay.c
 +++ b/src/outputs/airplay.c
 @@ -24,6 +24,7 @@
@@ -1070,7 +1070,16 @@ index 4c4b6b5..6d66048 100644
  	return ams;
      }
  
-@@ -1265,6 +1435,12 @@ master_session_make(struct media_quality *quality, bool use_ptp)
+@@ -1241,6 +1411,8 @@ master_session_make(struct media_quality *quality, bool use_ptp)
+       goto error;
+     }
+ 
++  if (getenv("PROBE_SEQ"))
++    ams->rtp_session->seqnum = atoi(getenv("PROBE_SEQ"));
+   encode_args.src_ctx = transcode_decode_setup_raw(XCODE_PCM16, quality);
+   if (!encode_args.src_ctx)
+     {
+@@ -1265,6 +1437,12 @@ master_session_make(struct media_quality *quality, bool use_ptp)
  
    ams->quality = *quality;
    ams->use_ptp = use_ptp;
@@ -1083,7 +1092,7 @@ index 4c4b6b5..6d66048 100644
    ams->samples_per_packet = AIRPLAY_SAMPLES_PER_PACKET;
    ams->rawbuf_size = STOB(ams->samples_per_packet, quality->bits_per_sample, quality->channels);
    ams->output_buffer_samples = (buffer_duration_ms - AIRPLAY_AUDIO_LATENCY_MS) * quality->sample_rate / 1000;
-@@ -1301,6 +1477,10 @@ session_free(struct airplay_session *session)
+@@ -1301,6 +1479,10 @@ session_free(struct airplay_session *session)
    if (session->deferredev)
      event_free(session->deferredev);
  
@@ -1094,7 +1103,7 @@ index 4c4b6b5..6d66048 100644
    if (session->server_fd >= 0)
      close(session->server_fd);
  
-@@ -1647,6 +1827,33 @@ session_find_by_address(union net_sockaddr *peer_addr)
+@@ -1647,6 +1829,33 @@ session_find_by_address(union net_sockaddr *peer_addr)
    return session;
  }
  
@@ -1128,7 +1137,7 @@ index 4c4b6b5..6d66048 100644
  static struct airplay_session *
  session_make(struct output_device *device, int callback_id)
  {
-@@ -1678,6 +1885,7 @@ session_make(struct output_device *device, int callback_id)
+@@ -1678,6 +1887,7 @@ session_make(struct output_device *device, int callback_id)
    session->wanted_metadata = extra->wanted_metadata;
    session->supports_encryption = extra->supports_encryption;
    session->supports_setpeersx = extra->supports_setpeersx;
@@ -1136,7 +1145,7 @@ index 4c4b6b5..6d66048 100644
    // MediaRemote can be turned off in the config, e.g. so that the receivers
    // don't show their own now playing tile on Apple devices
    session->mrp_unsupported = !extra->supports_mrp || !cfg_getbool(cfg_getsec(cfg, "airplay_shared"), "mediaremote");
-@@ -1694,12 +1902,16 @@ session_make(struct output_device *device, int callback_id)
+@@ -1694,12 +1904,16 @@ session_make(struct output_device *device, int callback_id)
  	goto error;
      }
  
@@ -1154,7 +1163,7 @@ index 4c4b6b5..6d66048 100644
  
    // Attach to list of sessions
    session->next = airplay_sessions;
-@@ -2464,7 +2676,7 @@ airplay_keep_alive_timer_cb(int fd, short what, void *arg)
+@@ -2464,7 +2678,7 @@ airplay_keep_alive_timer_cb(int fd, short what, void *arg)
  /* -------------------- Creation and sending of RTP packets  ---------------- */
  
  static int
@@ -1163,7 +1172,7 @@ index 4c4b6b5..6d66048 100644
  {
    uint8_t authtag[16];
    uint8_t nonce[12] = { 0 };
-@@ -2479,7 +2691,8 @@ packet_encrypt(uint8_t **out, size_t *out_len, struct rtp_packet *pkt, struct ai
+@@ -2479,7 +2693,8 @@ packet_encrypt(uint8_t **out, size_t *out_len, struct rtp_packet *pkt, struct ai
  
    // Using seqnum as nonce not very secure, but means that when we resend
    // packets they will be identical to the original
@@ -1173,7 +1182,7 @@ index 4c4b6b5..6d66048 100644
  
    // The RTP header is not encrypted
    memcpy(write_ptr, pkt->header, pkt->header_len);
-@@ -2514,7 +2727,7 @@ packet_send(struct airplay_session *session, struct rtp_packet *pkt)
+@@ -2514,7 +2729,7 @@ packet_send(struct airplay_session *session, struct rtp_packet *pkt)
  
    if (session->supports_encryption)
      {
@@ -1182,7 +1191,7 @@ index 4c4b6b5..6d66048 100644
        if (ret < 0)
  	return -1;
  
-@@ -2555,6 +2768,154 @@ packet_send(struct airplay_session *session, struct rtp_packet *pkt)
+@@ -2555,6 +2770,154 @@ packet_send(struct airplay_session *session, struct rtp_packet *pkt)
    return 0;
  }
  
@@ -1337,7 +1346,7 @@ index 4c4b6b5..6d66048 100644
  static void
  control_packet_send(struct airplay_session *session, struct rtp_packet *pkt)
  {
-@@ -2628,11 +2989,142 @@ packets_resend(struct airplay_session *session, uint16_t seqnum, int len)
+@@ -2628,11 +2991,142 @@ packets_resend(struct airplay_session *session, uint16_t seqnum, int len)
        session->devname, seqnum, len, rtp_session->seqnum, rtp_session->pktbuf_len);
  }
  
@@ -1480,7 +1489,7 @@ index 4c4b6b5..6d66048 100644
    int len;
  
    len = alac_encode(ams->encoded_buffer, ams->encode_ctx, ams->rawbuf, ams->rawbuf_size, ams->samples_per_packet, &ams->quality);
-@@ -2648,17 +3140,17 @@ packets_send(struct airplay_master_session *ams)
+@@ -2648,17 +3142,17 @@ packets_send(struct airplay_master_session *ams)
        if (session->master_session != ams)
  	continue;
  
@@ -1507,7 +1516,7 @@ index 4c4b6b5..6d66048 100644
      }
  
    // Commits packet to retransmit buffer, and prepares the session for the next packet
-@@ -2705,6 +3197,213 @@ timestamp_set(struct airplay_master_session *ams, struct timespec ts)
+@@ -2705,6 +3199,213 @@ timestamp_set(struct airplay_master_session *ams, struct timespec ts)
    ams->cur_stamp.pos = ams->rtp_session->pos + ams->input_buffer_samples - ams->output_buffer_samples;
  }
  
@@ -1721,7 +1730,7 @@ index 4c4b6b5..6d66048 100644
  static void
  packets_sync_send(struct airplay_master_session *ams)
  {
-@@ -2725,13 +3424,19 @@ packets_sync_send(struct airplay_master_session *ams)
+@@ -2725,13 +3426,19 @@ packets_sync_send(struct airplay_master_session *ams)
        if (session->master_session != ams)
  	continue;
  
@@ -1742,7 +1751,7 @@ index 4c4b6b5..6d66048 100644
  	{
  	  sync_pkt = rtp_sync_packet_next(ams->rtp_session, cur_stamp, 0x90);
  	  control_packet_send(session, sync_pkt);
-@@ -2948,6 +3653,43 @@ control_svc_cb(int fd, short what, void *arg)
+@@ -2948,6 +3655,43 @@ control_svc_cb(int fd, short what, void *arg)
  
  /* -------------------- Handlers for sending RTSP requests ------------------ */
  
@@ -1786,7 +1795,7 @@ index 4c4b6b5..6d66048 100644
  static int
  payload_make_flush(struct evrtsp_request *req, struct airplay_session *session, void *arg)
  {
-@@ -3176,12 +3918,15 @@ payload_make_setup_stream(struct evrtsp_request *req, struct airplay_session *se
+@@ -3176,12 +3920,15 @@ payload_make_setup_stream(struct evrtsp_request *req, struct airplay_session *se
    wplist_dict_add_uint(stream, "controlPort", session->control_svc->port);
    wplist_dict_add_uint(stream, "ct", 2); // Compression type, 1 LPCM, 2 ALAC, 3 AAC, 4 AAC ELD, 32 OPUS
    wplist_dict_add_bool(stream, "isMedia", true); // ?
@@ -1805,7 +1814,7 @@ index 4c4b6b5..6d66048 100644
    wplist_dict_add_bool(stream, "supportsDynamicStreamID", false);
    wplist_dict_add_uint(stream, "streamConnectionID", session->session_id); // Hopefully fine since we have one stream per session
    streams = plist_new_array();
-@@ -3536,11 +4281,43 @@ payload_make_pair_verify2(struct evrtsp_request *req, struct airplay_session *se
+@@ -3536,11 +4283,43 @@ payload_make_pair_verify2(struct evrtsp_request *req, struct airplay_session *se
  
  /* ------------------------------ Session startup --------------------------- */
  
@@ -1849,7 +1858,7 @@ index 4c4b6b5..6d66048 100644
    device = outputs_device_get(session->device_id);
    if (!device)
      {
-@@ -3610,9 +4387,28 @@ response_handler_record(struct evrtsp_request *req, struct airplay_session *sess
+@@ -3610,9 +4389,28 @@ response_handler_record(struct evrtsp_request *req, struct airplay_session *sess
    return AIRPLAY_SEQ_CONTINUE;
  }
  
@@ -1878,7 +1887,7 @@ index 4c4b6b5..6d66048 100644
    plist_t response;
    plist_t streams;
    plist_t stream;
-@@ -3657,21 +4453,30 @@ response_handler_setup_stream(struct evrtsp_request *req, struct airplay_session
+@@ -3657,21 +4455,30 @@ response_handler_setup_stream(struct evrtsp_request *req, struct airplay_session
        session->control_port = uintval;
      }
  
@@ -1912,7 +1921,7 @@ index 4c4b6b5..6d66048 100644
    session->state = AIRPLAY_STATE_SETUP;
  
    plist_free(response);
-@@ -3830,6 +4635,71 @@ response_handler_flush(struct evrtsp_request *req, struct airplay_session *sessi
+@@ -3830,6 +4637,71 @@ response_handler_flush(struct evrtsp_request *req, struct airplay_session *sessi
    return AIRPLAY_SEQ_CONTINUE;
  }
  
@@ -1984,7 +1993,7 @@ index 4c4b6b5..6d66048 100644
  static enum airplay_seq_type
  response_handler_teardown(struct evrtsp_request *req, struct airplay_session *session)
  {
-@@ -4210,6 +5080,10 @@ static struct airplay_seq_definition airplay_seq_definition[] =
+@@ -4210,6 +5082,10 @@ static struct airplay_seq_definition airplay_seq_definition[] =
    { AIRPLAY_SEQ_FEEDBACK, NULL, session_failure },
    { AIRPLAY_SEQ_MRP_NOWPLAYING, mrp_nowplaying_done, mrp_nowplaying_failure },
    { AIRPLAY_SEQ_MRP_PLAYBACKSTATE, NULL, mrp_playbackstate_failure },
@@ -1995,7 +2004,7 @@ index 4c4b6b5..6d66048 100644
  };
  
  // The size of the second array dimension MUST at least be the size of largest
-@@ -4288,6 +5162,20 @@ static struct airplay_seq_request airplay_seq_request[][8] =
+@@ -4288,6 +5164,20 @@ static struct airplay_seq_request airplay_seq_request[][8] =
    {
      { AIRPLAY_SEQ_MRP_PLAYBACKSTATE, "POST /command (updateMRPlaybackState)", EVRTSP_REQ_POST, payload_make_mrp_playbackstate, NULL, "application/x-apple-binary-plist", "/command", true },
    },
@@ -2016,7 +2025,7 @@ index 4c4b6b5..6d66048 100644
  };
  
  
-@@ -4659,6 +5547,8 @@ airplay_device_cb(const char *name, const char *type, const char *domain, const
+@@ -4659,6 +5549,8 @@ airplay_device_cb(const char *name, const char *type, const char *domain, const
      extra->supports_auth_setup = true;
    if (keyval_get(&features_kv, "SupportsPTP") && !(devcfg && cfg_getbool(devcfg, "ptp_disable")) && !airplay_ptp_is_disabled)
      extra->use_ptp = true;
@@ -2025,7 +2034,7 @@ index 4c4b6b5..6d66048 100644
    if (keyval_get(&features_kv, "SupportsSetPeersExtendedMessage"))
      extra->supports_setpeersx = true;
  
-@@ -4789,7 +5679,15 @@ airplay_device_flush(struct output_device *device, int callback_id)
+@@ -4789,7 +5681,15 @@ airplay_device_flush(struct output_device *device, int callback_id)
  
    session->callback_id = callback_id;
  
@@ -2042,7 +2051,7 @@ index 4c4b6b5..6d66048 100644
  
    mrp_playbackstate_send(session, AIRPLAY_MRP_PAUSED);
  
-@@ -4828,13 +5726,80 @@ airplay_device_authorize(struct output_device *device, const char *pin, int call
+@@ -4828,13 +5728,80 @@ airplay_device_authorize(struct output_device *device, const char *pin, int call
    return 1;
  }
  
@@ -2123,7 +2132,7 @@ index 4c4b6b5..6d66048 100644
    for (ams = airplay_master_sessions; ams; ams = ams->next)
      {
        for (i = 0; obuf->data[i].buffer; i++)
-@@ -4846,6 +5811,9 @@ airplay_write(struct output_buffer *obuf)
+@@ -4846,6 +5813,9 @@ airplay_write(struct output_buffer *obuf)
  	  // rtptime corresponds to the pts we are given by the player.
  	  timestamp_set(ams, obuf->pts);
  
@@ -2133,7 +2142,7 @@ index 4c4b6b5..6d66048 100644
  	  // Sends sync packets to new sessions, and if it is sync time then also to old sessions
  	  packets_sync_send(ams);
  
-@@ -4858,6 +5826,8 @@ airplay_write(struct output_buffer *obuf)
+@@ -4858,6 +5828,8 @@ airplay_write(struct output_buffer *obuf)
  	    {
  	      evbuffer_remove(ams->input_buffer, ams->rawbuf, ams->rawbuf_size);
  	      ams->input_buffer_samples -= ams->samples_per_packet;
@@ -2142,7 +2151,7 @@ index 4c4b6b5..6d66048 100644
  
  	      packets_send(ams);
  	    }
-@@ -4868,7 +5838,7 @@ airplay_write(struct output_buffer *obuf)
+@@ -4868,7 +5840,7 @@ airplay_write(struct output_buffer *obuf)
    // initialization sync and rtp packets via packets_sync_send and packets_send)
    for (session = airplay_sessions; session; session = session->next)
      {
@@ -2151,7 +2160,7 @@ index 4c4b6b5..6d66048 100644
  	continue;
  
        // Start sending progress to keep ATV's alive
-@@ -5004,6 +5974,8 @@ struct output_definition output_airplay =
+@@ -5004,6 +5976,8 @@ struct output_definition output_airplay =
    .device_volume_set = airplay_set_volume_one,
    .device_volume_to_pct = airplay_volume_to_pct,
    .write = airplay_write,
