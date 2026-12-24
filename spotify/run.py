@@ -34,6 +34,7 @@ QUIET_SECONDS = 600  # without music, before a new build replaces the one that r
 FRAME = 4  # bytes
 CHUNK = 352 * FRAME
 PIPE_BYTES = 16384  # short, or a pause would be heard late
+RESERVE_MS = 400  # in PulseAudio: it puts silence where Soloist is late, and the network takes the sound in bursts
 AUDIO = struct.Struct("!QI")  # serial, length
 NEAR_END_MS = 15000  # a new track so late in the last one follows by itself, maybe with a crossfade
 JUMP_MS = 1500
@@ -344,7 +345,7 @@ class Soloist:
                     [str(SOLOIST), "-n", NAME, "-D", str(SESSION), "-C", str(DATA / "cache"), "-z", "1000", "-w", API,
                      "-i", str(self.player.volume or 25), "--volume-passthrough"],
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                    env={**os.environ, "PULSE_SERVER": f"unix:{RUN}/pulse", "PULSE_LATENCY_MSEC": "100"})
+                    env={**os.environ, "PULSE_SERVER": f"unix:{RUN}/pulse", "PULSE_LATENCY_MSEC": str(RESERVE_MS)})
                 for line in self.process.stdout:
                     log(f"soloist: {line.rstrip()}")
                 code = self.process.wait()
