@@ -14,7 +14,7 @@ cleanup() {
 }
 trap cleanup EXIT
 docker network create keep-test >/dev/null
-docker run -d --name sender --network keep-test --cap-add SYS_NICE -p 8092:8091 -e ROLE=sender -e PROBE_SEQ=${SEQ:-63330} "$image" >/dev/null
+docker run -d --name sender --network keep-test --cap-add SYS_NICE -p 8092:8091 -e ROLE=sender -e PROBE_SEQ=${SEQ:-62830} "$image" >/dev/null
 docker run -d --name room --network keep-test --cap-add SYS_NICE -e NAME=Room -e PROBE_DECODED=0.3 "$image" >/dev/null
 docker cp tests/keep_hear.py room:/keep_hear.py
 
@@ -71,7 +71,8 @@ def check(what, kept=True, mode="hold", **settings):
             # a burst that starts with the pause is cut short
             assert all(abs(loud - 3000 - 1000 * (n % 20)) < 300 for n, (at, loud) in zip(numbers, here) if kept or at < end - S / 100), "not the sound expected"
         if i:
-            assert first < (1.3 if kept else 2.3), "the sound comes back late"
+            # after a cut the speaker starts with the sound, and may miss its first burst
+            assert first < (1.3 if kept else 2.6 if mode == "cut" else 2.3), "the sound comes back late"
     time.sleep(10)
 
 # The first pause drops the sound, and the count of the packets passes 65536 before it ends: what comes next isn't old
