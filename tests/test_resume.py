@@ -69,6 +69,14 @@ class ResumeTest(unittest.TestCase):
                 line, = self.play(6 - again, **options)
                 self.assertAlmostEqual(int(line.split(" ms")[0].split()[-1]), again * 1000, delta=2)
 
+    def test_a_sound_like_no_other_from_any_sample(self):
+        noise = np.repeat(np.random.default_rng(3).integers(-2000, 2000, 6 * RATE).astype("<i2")[:, None], 2, 1)
+        for again in (60000, 59999, 59998, 59997):
+            found = resume.sent_again(noise[: 4 * RATE].tobytes(), noise[4 * RATE - again : 5 * RATE - again].tobytes())
+            self.assertEqual({round(seconds * RATE) for seconds, _ in found}, {again})
+            self.assertEqual(len(found), 6)
+        self.assertEqual(resume.sent_again(noise[: 4 * RATE].tobytes(), noise[4 * RATE : 5 * RATE].tobytes()), [])
+
     def test_a_hole_in_what_it_sends_again(self):
         line, = self.play(4, hole=0.25)
         self.assertRegex(line, r"its last (1999|2000|2001) ms then 1(749|750|751) ms")

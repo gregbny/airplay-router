@@ -9,7 +9,7 @@ import time
 from collections import deque
 
 RATE, FRAME, NS = 44100, 4, 1_000_000_000  # as relay.py
-STEP = 4  # samples made into one: enough to recognise a sound
+SMOOTH = 4  # samples: the finest sounds change when an app starts between two samples
 
 
 def mono(audio):
@@ -17,8 +17,7 @@ def mono(audio):
     import numpy as np  # only when there is something to compare
 
     samples = np.frombuffer(audio, "<i2").astype(np.float64).reshape(-1, 2).mean(axis=1)
-    samples = samples[: len(samples) // STEP * STEP].reshape(-1, STEP).mean(axis=1)
-    return np.diff(samples, prepend=samples[:1])
+    return np.convolve(samples[SMOOTH:] - samples[:-SMOOTH], np.ones(SMOOTH), "valid")
 
 
 def sent_again(before, after, window=0.15, alike=0.8):
@@ -26,7 +25,7 @@ def sent_again(before, after, window=0.15, alike=0.8):
     of `after` found in `before`. One by one: fades change little in each, and a hole between two may hide."""
     import numpy as np
 
-    a, size = mono(before), int(window * RATE / STEP)
+    a, size = mono(before), int(window * RATE)
     if len(a) < size:
         return []
     length = 1 << (len(a) + size).bit_length()
@@ -40,7 +39,7 @@ def sent_again(before, after, window=0.15, alike=0.8):
         likeness = products / np.sqrt(np.maximum(energy, size) * max(float(part @ part), size))
         best = int(likeness.argmax())
         if likeness[best] >= alike:
-            found.append(((len(a) - best + at) * STEP / RATE, float(likeness[best])))
+            found.append(((len(a) + 2 * SMOOTH - 1 - best + at) / RATE, float(likeness[best])))
     return found
 
 

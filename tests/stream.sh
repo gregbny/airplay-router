@@ -265,6 +265,7 @@ time.sleep(4)
 ask(OWNTONE + "/api/player/play", "PUT")
 wait("what the source sends after a pause", lambda: len(resumes()) > before, 10)
 print("\n".join(resumes()), flush=True)
+assert "again its last" in resumes()[-1], "OwnTone sends again what a paused speaker has not played: not recognised"
 ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 with urllib.request.urlopen(SENDER + "/report.txt", timeout=5) as response:
