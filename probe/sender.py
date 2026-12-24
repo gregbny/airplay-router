@@ -342,7 +342,7 @@ class Sender:
         if not dropped or not self.receiver.head:
             return  # they all connect at a new start
         for speaker in self.speakers() or []:
-            if speaker["name"] in dropped and not speaker["selected"]:
+            if speaker["name"] in dropped and speaker["selected"]:  # it stays chosen, see patches/
                 self.add_log("sender", f"{speaker['name']} had dropped out, connecting it again")
                 self.change({"id": speaker["id"], "selected": True})
 
@@ -399,7 +399,6 @@ class Sender:
             self.put(speaker, {"selected": False})
             values["selected"] = True
         if type(values.get("selected")) is bool:
-            self.dropped.discard(known[speaker]["name"])
             if values["selected"] and self.volume is not None:
                 self.put(speaker, {"volume": self.volume})
             self.put(speaker, {"selected": values["selected"]})

@@ -264,16 +264,15 @@ class SenderTest(unittest.TestCase):
         self.sender.receiver.head = 1
         self.sender.control({"session": True})
         self.assertEqual(self.puts, [])
-        self.outputs[1]["selected"] = False  # not by itself: something else may play on it
         self.sender.add_log("owntone", failed)
-        self.assertEqual(self.puts, [])
+        self.assertEqual(self.puts, [])  # not by itself: something else may play on it
         self.sender.control({"session": True})
         self.assertEqual(self.puts, [("2", {"selected": True})])
         self.sender.control({"session": True})  # once
         self.sender.add_log("owntone", failed)
-        self.sender.change({"id": "2", "selected": False})  # the user doesn't want it any more
+        self.outputs[1]["selected"] = False  # not chosen any more
         self.sender.control({"session": True})
-        self.assertEqual(self.puts[1:], [("2", {"selected": False})])
+        self.assertEqual(self.puts[1:], [])
 
     def test_a_buffered_speaker_reconnects_and_may_refuse(self):
         self.sender.change({"id": "2", "buffered": True})
