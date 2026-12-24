@@ -124,7 +124,7 @@ class Router:
             self.forwarder.quiet_until = 0
             if previous:
                 self.log("inputs", f"{name} takes over from {previous}")
-                if sounding:
+                if sounding or self.forwarder.held():
                     self.forwarder.cut()
                 self.source(previous).order("pause")
             if name == AIRPLAY:
@@ -142,7 +142,7 @@ class Router:
         source, active = self.source(), self.active or AIRPLAY
         now, moment = None, time.monotonic_ns()
         if source is self.airplay_source:  # an app may not say that it pauses: listen
-            quiet = moment < self.forwarder.quiet_until  # paused, though the app may still send its sound
+            quiet = moment < self.forwarder.quiet_until or self.forwarder.held()  # paused, though the app may still send its sound
             source.set_playing(not quiet and (moment - self.heard < 2 * NS or source.says_playing))
             now = source.now()
             if now and not quiet and moment < self.starting_until:
@@ -157,7 +157,9 @@ class Router:
         source = self.source()
         if source is self.airplay_source:
             # The app stops the sound seconds later, or not at all if it doesn't listen: don't wait
-            just_paused = time.monotonic_ns() < self.forwarder.quiet_until
+            just_paused = time.monotonic_ns() < self.forwarder.quiet_until or self.forwarder.held()
+            if action in ("next", "previous") and self.forwarder.held():
+                self.forwarder.keep.drop(action)
             sounding = time.monotonic_ns() - self.heard < NS
             if action == "pause" or action == "play_pause" and sounding and not just_paused:
                 self.starting_until = 0

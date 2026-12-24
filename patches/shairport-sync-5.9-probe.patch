@@ -12,7 +12,7 @@ index 72f83c8..3cef59b 100644
    rtsp.c \
    mdns/mdns.c mdns/mdns_record.c mdns/mdns_record_set.c mdns/mdns_registry.c mdns/mdns_services.c \
 diff --git a/ap2_buffered_audio_processor.c b/ap2_buffered_audio_processor.c
-index 9d79a5a..cf334dd 100644
+index 9d79a5a..1da76ca 100644
 --- a/ap2_buffered_audio_processor.c
 +++ b/ap2_buffered_audio_processor.c
 @@ -24,6 +24,7 @@
@@ -23,17 +23,35 @@ index 9d79a5a..cf334dd 100644
  #include "ap2_buffered_audio_processor.h"
  #include "common.h"
  #include "utilities/rtsp_message_utilities.h"
-@@ -604,6 +605,9 @@ void *rtp_buffered_audio_processor(void *arg) {
+@@ -222,7 +223,9 @@ void *rtp_buffered_audio_processor(void *arg) {
+     if ((play_enabled == 0) && (conn->ap2_play_enabled != 0)) {
+       // play newly started
+       debug_conn(2, conn, "Play started.");
+-      new_audio_block_needed = 1;
++      if (conn->probe_kept == 0)
++        new_audio_block_needed = 1;
++      conn->probe_kept = 0;
+     }
+ 
+     if ((play_enabled != 0) && (conn->ap2_play_enabled == 0)) {
+@@ -600,10 +603,15 @@ void *rtp_buffered_audio_processor(void *arg) {
+         if (have_valid_time != 0) {
+           // calculate the lead time to make sure it's not too early...
+           int64_t lead_time = buffer_should_be_time - get_absolute_time_in_ns();
+-          if ((play_enabled != 0) &&
++          if ((play_enabled != 0) && (conn->probe_kept == 0) &&
                (lead_time * 1E-9 < (config.audio_decoded_buffer_desired_length + 0.1))) {
              //            && (audio_decoded_buffer_below_desired_length != 0)
              very_early_packets_signalled = 0; // reset very early packet warning signaller
 +            // this is reached once for each block
-+            probe_event("{\"ev\":\"packet\",\"conn\":%d,\"type\":103,\"lead\":%.3f,\"rtp\":%u}",
-+                        conn->connection_number, lead_time * 1E-6, timestamp);
++            probe_event("{\"ev\":\"packet\",\"conn\":%d,\"type\":103,\"lead\":%.3f,\"rtp\":%u,"
++                        "\"rate\":%u}",
++                        conn->connection_number, lead_time * 1E-6, timestamp,
++                        (unsigned int)conn->input_rate);
  
              // try to identify blocks that are timed to before the last buffer, and drop 'em
              int64_t time_from_last_buffer_time =
-@@ -786,6 +790,8 @@ void *rtp_buffered_audio_processor(void *arg) {
+@@ -786,6 +794,8 @@ void *rtp_buffered_audio_processor(void *arg) {
                           seq_no, 1.0 * lead_time * 1E-9,
                           config.audio_decoded_buffer_desired_length);
                very_early_packets_signalled = 1;
@@ -141,14 +159,15 @@ index c103822..7bbb2a9 100644
          if (abuf->avframe) {
            input_packets_used = abuf->avframe->nb_samples;
 diff --git a/player.h b/player.h
-index dc1fedd..1cb527e 100644
+index dc1fedd..bd0e231 100644
 --- a/player.h
 +++ b/player.h
-@@ -456,6 +456,8 @@ typedef struct {
+@@ -456,6 +456,9 @@ typedef struct {
                                 // (will be unspecified if not build for AirPlay 2)
  
  #ifdef CONFIG_AIRPLAY_2
 +  int32_t probe_sender_latency; // the last one reported by probe_event()
++  int probe_kept; // a pause: nothing more is decoded, and nothing is lost
 +  int probe_peak; // loudest sample of the last realtime packet, -1 if unknown
    uint64_record_t localTimeToAppleAbsoluteTimeOffset; // add this to get_absolute_time_in_ns to get Apple Absolute Time
    plist_t sessionPlist;
@@ -428,7 +447,7 @@ index 56bb974..da798ed 100644
                last_seqno = seqno;
              } else {
 diff --git a/rtsp.c b/rtsp.c
-index b38a916..1220d1d 100644
+index b38a916..0678427 100644
 --- a/rtsp.c
 +++ b/rtsp.c
 @@ -49,10 +49,12 @@
@@ -497,7 +516,7 @@ index b38a916..1220d1d 100644
    debug_log_rtsp_message_conn(conn, 4, "SETRATEANCHORI", req);
    plist_t messagePlist = plist_from_rtsp_content(req);
  
-@@ -1615,6 +1640,20 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+@@ -1615,6 +1640,21 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
  
        // Store the raw anchor; apply the latency offset when it is used.
        set_ptp_anchor_info(conn, conn->networkTimeTimelineID, anchorRTPTime, anchorTimeNanoseconds);
@@ -507,8 +526,9 @@ index b38a916..1220d1d 100644
 +        uint64_t probe_time = 0;
 +        if (get_ptp_anchor_local_time_info(conn, &probe_rtp, &probe_time) == clock_ok)
 +          probe_event("{\"ev\":\"anchor\",\"conn\":%d,\"rtp\":%u,\"clock\":\"%" PRIx64
-+                      "\",\"ahead\":%.3f}",
++                      "\",\"rate\":%u,\"ahead\":%.3f}",
 +                      conn->connection_number, anchorRTPTime, conn->networkTimeTimelineID,
++                      (unsigned int)conn->input_rate,
 +                      (int64_t)(probe_time - get_absolute_time_in_ns()) * 1E-6);
 +        else
 +          probe_event("{\"ev\":\"anchor\",\"conn\":%d,\"rtp\":%u,\"clock\":\"%" PRIx64
@@ -518,7 +538,23 @@ index b38a916..1220d1d 100644
      }
  
      item = plist_dict_get_item(messagePlist, "rate");
-@@ -1635,11 +1674,13 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+@@ -1622,6 +1662,15 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
+       uint64_t rate;
+       plist_get_uint_val(item, &rate);
+       debug_conn(3, conn, "anchor rate 0x%016" PRIx64 ".", rate);
++      if ((rate & 1) == 0 && conn->ap2_play_enabled != 0 && access("/run/probe/keep", F_OK) == 0) {
++        // what was decoded would be thrown away below, and the sender doesn't send it again: give it
++        // the time to go out. The speakers are already stopped, and keep it
++        probe_event("{\"ev\":\"pause\",\"conn\":%d}", conn->connection_number);
++        conn->probe_kept = 1;
++        usleep((useconds_t)((config.audio_decoded_buffer_desired_length + 0.2 -
++                             config.audio_backend_buffer_desired_length) *
++                            1000000));
++      }
+       pthread_mutex_lock_and_cleanup_push(&conn->flush_mutex);
+       conn->ap2_rate = rate;
+       if ((rate & 1) != 0) {
+@@ -1635,11 +1684,14 @@ void handle_setrateanchori(rtsp_conn_info *conn, rtsp_message *req, rtsp_message
          send_ssnc_metadata('pres', NULL, 0, 1); // resume -- contains cancellation points
  #endif
          conn->ap2_play_enabled = 1;
@@ -528,11 +564,12 @@ index b38a916..1220d1d 100644
          ptp_send_control_message_string("P"); // signify play is "P"ausing
          debug_conn(2, conn, "SETRATEANCHORI Pause playing.");
          conn->ap2_play_enabled = 0;
-+        probe_event("{\"ev\":\"pause\",\"conn\":%d}", conn->connection_number);
++        if (conn->probe_kept == 0)
++          probe_event("{\"ev\":\"pause\",\"conn\":%d}", conn->connection_number);
  #ifdef CONFIG_METADATA
          /* The TCP reader can remain asleep throughout a pause and resume. */
          reset_input_bitrate(conn);
-@@ -2199,10 +2240,135 @@ void handle_feedback(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
+@@ -2199,10 +2251,135 @@ void handle_feedback(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
    }
  }
  
@@ -668,7 +705,7 @@ index b38a916..1220d1d 100644
  #ifdef CONFIG_MRP_RELAY
      // A remote-control-only connection carries a controller's MediaRemote messages. Any other
      // connection is the source's, and its POST /command messages that have a stream number are
-@@ -2400,6 +2566,7 @@ void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
+@@ -2400,6 +2577,7 @@ void handle_options_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message
  
  void handle_teardown_2(rtsp_conn_info *conn, __attribute__((unused)) rtsp_message *req,
                         rtsp_message *resp) {
@@ -676,7 +713,7 @@ index b38a916..1220d1d 100644
  
    debug_conn(4, conn, "TEARDOWN (AP2) %s Content-Length %d", req->path, req->contentlength);
    debug_log_rtsp_message_conn(conn, 4, "TEARDOWN (AP2)", req);
-@@ -2458,6 +2625,10 @@ void handle_flush(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
+@@ -2458,6 +2636,10 @@ void handle_flush(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp) {
      }
    }
    debug_conn(2, conn, "RTSP Flush Requested: %u.", rtptime);
@@ -687,7 +724,7 @@ index b38a916..1220d1d 100644
    if ((conn != NULL) && (conn == principal_conn)) {
      player_flush(rtptime, conn); // will not crash even it there is no player thread.
      resp->respcode = 200;
-@@ -2684,6 +2855,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+@@ -2684,6 +2866,12 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
                debug_conn(3, conn, "No groupContainsGroupLeader in SETUP");
              }
    
@@ -700,7 +737,7 @@ index b38a916..1220d1d 100644
    #ifdef CONFIG_MRP_RELAY
              // See if the sender says it supports relays. If it doesn't say so, or says it doesn't,
              // the Relay flag (bit 11) will not be set when this connection gets the play lock.
-@@ -3168,6 +3345,17 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
+@@ -3168,6 +3356,17 @@ void handle_setup_2(rtsp_conn_info *conn, rtsp_message *req, rtsp_message *resp)
            }
      
            plist_dict_set_item(stream0dict, "controlPort", plist_new_uint(conn->local_ap2_control_port));
@@ -718,7 +755,7 @@ index b38a916..1220d1d 100644
      
            plist_array_append_item(streams_array, stream0dict);
            plist_dict_set_item(setupResponsePlist, "streams", streams_array);
-@@ -3448,6 +3636,8 @@ void handle_set_parameter_parameter(rtsp_conn_info *conn, rtsp_message *req,
+@@ -3448,6 +3647,8 @@ void handle_set_parameter_parameter(rtsp_conn_info *conn, rtsp_message *req,
      if (!strncmp(cp, "volume: ", strlen("volume: "))) {
        float volume = atof(cp + strlen("volume: "));
        debug_conn(3, conn, "request to set AirPlay Volume to: %f.", volume);
@@ -727,7 +764,7 @@ index b38a916..1220d1d 100644
        // if we are playing, go ahead and change the volume
        // #ifdef CONFIG_DBUS_INTERFACE
        //       if (dbus_service_is_running()) {
-@@ -4287,6 +4477,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
+@@ -4287,6 +4488,7 @@ void rtsp_conversation_thread_cleanup_function(void *arg) {
      int oldState;
      pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldState);
      debug_conn(3, conn, "rtsp_conversation_thread_func_cleanup_function called.");
@@ -735,7 +772,7 @@ index b38a916..1220d1d 100644
  
  #ifdef CONFIG_AIRPLAY_2
      // Nothing on the event channel times out, so a thread sending on it (perhaps another
-@@ -4504,6 +4695,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
+@@ -4504,6 +4706,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
  
      reply = rtsp_read_request(conn, &req);
      if (reply == rtsp_read_request_response_ok) {
@@ -747,7 +784,7 @@ index b38a916..1220d1d 100644
        pthread_cleanup_push(msg_cleanup_function, (void *)&req);
        resp = msg_init();
        pthread_cleanup_push(msg_cleanup_function, (void *)&resp);
-@@ -4610,6 +4806,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
+@@ -4610,6 +4817,11 @@ static void *rtsp_conversation_thread_func(void *pconn) {
        }
        // if (conn->stop == 0) {
        int err = msg_write_response(conn, resp);

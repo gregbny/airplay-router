@@ -179,6 +179,7 @@ class Forwarder:
         self.ear = None  # also gets the audio, see ear.py
         self.resume = resume.Resume(log)
         self.router = None  # when there are other sources than AirPlay, see inputs.py
+        self.keep = None  # see keep.py
 
     def start(self, pipe):
         if not os.path.exists(pipe):
@@ -192,26 +193,35 @@ class Forwarder:
         while True:
             for flags, play_time, audio in parser.feed(os.read(fd, 65536)):
                 if flags & (FLUSH | STOP):
-                    chunker.take()
+                    start, chunk = chunker.take()
+                    if chunk and self.held():  # nothing is lost
+                        self.forward(start, chunk)
                 if flags & STOP and not self.router:
                     self.stop()  # else at the end of the connection: an iPhone closes its stream at each pause
                 if flags & TIMED and audio:
                     for start, chunk in chunker.add(play_time + raw_to_monotonic(), audio):
-                        self.chunks += 1
-                        self.resume.hear(start, chunk)
-                        if self.router and not self.router.offer("airplay", chunk):
-                            continue
-                        sound = chunk.strip(b"\0")
-                        if self.asked and sound and start - self.source_until > self.RESTART_NS:
-                            self.quiet_until, self.asked = 0, False
-                        if sound:
-                            self.source_until = start + len(chunk) // FRAME * 1_000_000_000 // RATE
-                        if start >= self.quiet_until:
-                            self.send(audio_record(start, chunk))
-                            if sound:
-                                self.sound_until = self.source_until
-                            if self.ear:
-                                self.ear.hear(start, chunk)
+                        self.forward(start, chunk)
+
+    def forward(self, start, chunk):
+        self.chunks += 1
+        self.resume.hear(start, chunk)
+        if self.router and not self.router.offer("airplay", chunk):
+            return
+        sound = chunk.strip(b"\0")
+        if self.asked and sound and start - self.source_until > self.RESTART_NS:
+            self.quiet_until, self.asked = 0, False
+        if sound:
+            self.source_until = start + len(chunk) // FRAME * 1_000_000_000 // RATE
+        if start >= self.quiet_until:
+            self.send(audio_record(start, chunk))
+            if sound:
+                self.sound_until = self.source_until
+            if self.ear:
+                self.ear.hear(start, chunk)
+
+    def held(self):
+        """In a pause that keeps the sound."""
+        return bool(self.keep and self.keep.since)
 
     def paused(self, paused, asked=False):
         """A realtime stream goes on during a pause, with silence. What it sent before the
@@ -219,6 +229,8 @@ class Forwarder:
         An iPhone only tells its pause once it is heard: there is then nothing left to stop.
         `asked`: by a button, the source hasn't paused yet. What it sends until then is dropped too,
         or the speakers would start again for a moment."""
+        if self.keep and self.keep.paused(paused, asked):
+            return
         now = time.monotonic_ns()
         if paused and self.sound_until < now:
             return
@@ -229,10 +241,14 @@ class Forwarder:
 
     def stop(self):
         """Nothing more to play: the speakers are released."""
+        if self.held():
+            self.keep.reset()
         self.send(control_record(stop=True))
 
     def cut(self):
         """The sound stops now, or jumps: what the speakers have in advance must not be heard."""
+        if self.keep:
+            self.keep.reset()
         self.send(control_record(cut=True))
 
     def set_volume(self, db):
@@ -344,6 +360,8 @@ class Receiver:
         self.silent = True  # the last record written was silence
         self.drift = 0  # how late the source is on what we write, averaged (ns)
         self.sound_until = 0  # play time
+        self.holding = False  # the speakers are stopped, and keep the sound
+        self.dropping = False  # they can't: the sound from before the pause isn't for them
         self.cut_at = -self.CUT_SECONDS
         self.written = self.late = 0
         self.lead_ms = None
@@ -386,7 +404,8 @@ class Receiver:
             if len(body) < length:
                 return
             if magic == AUDIO:
-                self.audio(play_time, body)
+                if not self.dropping:
+                    self.audio(play_time, body)
             else:
                 values = json.loads(body)
                 self.come_and_go(values)
@@ -438,11 +457,26 @@ class Receiver:
     def cut(self):
         """Until when what we wrote must not be heard, in OwnTone's time. None if it is silence."""
         with self.lock:
-            if not self.head or self.sound_until < time.monotonic_ns():
+            holding, self.holding, self.dropping = self.holding, False, False
+            if not self.head or self.sound_until < time.monotonic_ns() and not holding:
                 return None
             self.sound_until = 0
             self.cut_at = time.monotonic()
             return self.head - self.buffer_ns
+
+    def hold(self):
+        """A pause: whether there is sound to keep."""
+        with self.lock:
+            self.holding = bool(self.head) and self.sound_until >= time.monotonic_ns()
+            return self.holding
+
+    def go_on(self):
+        """The end of that pause: whether there is still something kept."""
+        with self.lock:
+            holding, self.holding, self.dropping = self.holding, False, False
+            if holding:
+                self.sound_until = time.monotonic_ns() + 2_000_000_000
+            return holding
 
     def silence(self, until):
         """Needs the lock."""
@@ -509,3 +543,4 @@ class Receiver:
             os.close(self.fd)
         self.fd = self.head = None
         self.silent = True
+        self.holding = self.dropping = False

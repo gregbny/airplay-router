@@ -50,6 +50,8 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:2
       <p class="soft" data-t="sourcesHelp"></p>
       <label class="source"><input type="checkbox" id="silence"><span data-t="silence"></span></label>
       <p class="soft" data-t="silenceHelp"></p>
+      <label class="source"><input type="checkbox" id="keep"><span data-t="keep"></span></label>
+      <p class="soft" data-t="keepHelp"></p>
       <a class="button" id="speakers" data-t="speakers"></a>
     </section>
     <section>
@@ -95,7 +97,8 @@ const T = {
     titleRelay:"What comes in", introRelay:"Choose this output in your app:", previous:"Previous", play_pause:"Play / pause", next:"Next",
     sources:"Sources", spotifyStates:{ off:"– Spotify: its container isn't connected", key:"– Spotify: a key is missing", login:"– Spotify: choose the speaker in its app once", ready:"✓ Spotify connected" }, setUp:"Set up", calderaOn:"✓ Caldera connected", calderaOff:"– Caldera (Plex): its container isn't connected",
     sourcesHelp:"The last one that starts is heard, the others are paused. Only AirPlay keeps the picture in sync.", speakers:"Speakers, sound and profiles", silence:"Guess the pause from the silence (trial)",
-    silenceHelp:"For an app that doesn't say that it pauses. A sudden stop in the music may be taken for a pause: about 2 seconds of sound are then lost.", measure:"AirPlay measurements",
+    silenceHelp:"For an app that doesn't say that it pauses. A sudden stop in the music may be taken for a pause: about 2 seconds of sound are then lost.", keep:"Keep the sound during a pause (trial)",
+    keepHelp:"The speakers keep the 2 seconds that were already sent, and play them first: the sound comes back sooner. For AirPlay, and only if all the chosen speakers are in instant pause.", measure:"AirPlay measurements",
     nothing:"Nothing is playing.", untitled:"Sound without a title", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
     films:"5.1 films (trial)", listen:"Recognise the film, listening only", noPlex:"Set the Plex address in the container's settings first.",
     filmsHelp:"The router looks for the sound it receives in the file on Plex, and writes the result down. What you hear doesn't change.",
@@ -114,7 +117,8 @@ const T = {
     titleRelay:"Ce qui entre", introRelay:"Choisis cette sortie dans ton app :", previous:"Précédent", play_pause:"Lecture / pause", next:"Suivant",
     sources:"Sources", spotifyStates:{ off:"– Spotify : son conteneur n'est pas connecté", key:"– Spotify : il manque la clé", login:"– Spotify : choisis une fois l'enceinte dans son app", ready:"✓ Spotify connecté" }, setUp:"Régler", calderaOn:"✓ Caldera connecté", calderaOff:"– Caldera (Plex) : son conteneur n'est pas connecté",
     sourcesHelp:"La dernière lancée s'entend, les autres sont mises en pause. Seul AirPlay garde l'image et le son synchro.", speakers:"Enceintes, son et profils", silence:"Deviner la pause au silence (essai)",
-    silenceHelp:"Pour une app qui ne dit pas qu'elle se met en pause. Un arrêt net dans la musique peut être pris pour une pause : environ 2 secondes de son sont alors perdues.", measure:"Mesures AirPlay",
+    silenceHelp:"Pour une app qui ne dit pas qu'elle se met en pause. Un arrêt net dans la musique peut être pris pour une pause : environ 2 secondes de son sont alors perdues.", keep:"Garder le son pendant la pause (essai)",
+    keepHelp:"Les enceintes gardent les 2 secondes déjà envoyées et commencent par elles : le son revient plus vite. Pour AirPlay, et seulement si toutes les enceintes choisies sont en pause instantanée.", measure:"Mesures AirPlay",
     nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
     films:"Films en 5.1 (essai)", listen:"Reconnaître le film, écoute seulement", noPlex:"Renseigne d'abord l'adresse de Plex dans les réglages du conteneur.",
     filmsHelp:"Le routeur cherche le son reçu dans le fichier sur Plex et note le résultat. Ce que tu entends ne change pas.",
@@ -149,6 +153,7 @@ $("label").onchange = () => post("/api/settings", { label:$("label").value });
 document.querySelectorAll("#controls button").forEach(b => b.ariaLabel = b.title = t[b.dataset.a]);
 document.querySelectorAll("#controls button").forEach(b => b.onclick = () => post("/api/control", { action:b.dataset.a }));
 $("silence").onchange = () => post("/api/inputs", { silence:$("silence").checked });
+$("keep").onchange = () => post("/api/inputs", { keep:$("keep").checked });
 $("listen").onchange = () => post("/api/inputs", { films:$("listen").checked });
 $("clear").onclick = () => confirm(t.confirm) && post("/api/clear", {});
 
@@ -208,7 +213,7 @@ function showRelay(s) {
   $("controls").hidden = !on;
   if (p.artwork && $("art").getAttribute("src") != p.artwork) $("art").src = p.artwork;
   $("art").hidden = !p.artwork;
-  showSpotify(s.spotify); $("silence").checked = s.silence;
+  showSpotify(s.spotify); $("silence").checked = s.silence; $("keep").checked = s.keep;
   showFilms(s.films);
   $("caldera").textContent = s.caldera ? t.calderaOn : t.calderaOff;
   $("speakers").href = s.sender.includes(":") ? `http://${s.sender}/` : `http://${s.sender}:8091/`;

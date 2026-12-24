@@ -235,6 +235,8 @@ class Sender:
             if self.receiver.sound_until > time.monotonic_ns():
                 raise ValueError("stop the music first")
             self.end_calibration(restore=False)
+            if self.receiver.holding:
+                self.control({"cut": True})
             self.no_stream = self.no_stream or not self.receiver.head
             for speaker in chosen:  # connecting sends the volume, the last one may be old and loud
                 if speaker["follow"] or self.no_stream:
@@ -318,6 +320,16 @@ class Sender:
             self.volume = 25  # not the last ones OwnTone knows: they may be old, and loud
             self.apply_volume(everyone=True)
             self.receiver.begin()
+        if values.get("hold"):
+            self.hold()
+        if "resume" in values and self.receiver.go_on():
+            try:
+                self.ask(f"/api/player/hold?shift_ns={int(values['resume'])}", "PUT")
+                self.add_log("sender", "the speakers go on with the sound they kept")
+            except (OSError, ValueError) as error:
+                self.add_log("sender", f"OwnTone can't go on: {error}")
+                self.receiver.sound_until = time.monotonic_ns() + 1_000_000_000
+                self.control({"cut": True})
         if values.get("cut") and (until := self.receiver.cut()):
             try:
                 began = time.monotonic_ns()
@@ -334,6 +346,22 @@ class Sender:
             if self.new_session:
                 self.receiver.begin()  # only now: the speakers get their volume when they connect
             self.new_session = False
+
+    def hold(self):
+        """A pause that keeps the sound, see keep.py. Only for buffered speakers: the others would play on."""
+        if not self.receiver.hold():
+            return
+        try:
+            chosen = [s for s in self.speakers() or [] if s["selected"]]
+            if all(s["buffered"] and not s["refused"] for s in chosen):
+                self.ask("/api/player/hold", "PUT")
+                self.add_log("sender", "pause, the speakers keep the sound")
+                return
+            self.add_log("sender", "a speaker isn't in instant pause: the sound can't be kept")
+        except (OSError, ValueError) as error:
+            self.add_log("sender", f"OwnTone can't keep the sound: {error}")
+        self.control({"cut": True})
+        self.receiver.dropping = True  # until the source is back
 
     def bring_back(self):
         """OwnTone only connects again to Apple's speakers. For the others, a WiiM for instance, it is done

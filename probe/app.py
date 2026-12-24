@@ -21,6 +21,7 @@ from pathlib import Path
 
 import ear
 import inputs
+import keep
 import relay
 
 VERSION = os.environ.get("VERSION", "dev")
@@ -341,6 +342,7 @@ class Probe:
         self.wire = Wire(AIRPLAY_PORT)
         self.forwarder = relay.Forwarder(SENDER, self.add_log) if SENDER else None
         self.router = inputs.Router(self.forwarder, self.add_log, run_dir) if SENDER else None
+        self.keep = keep.Keep(self.forwarder, self.router.airplay_source, self.add_log, run_dir / "keep") if SENDER else None
         self.inputs_file = data_dir / "inputs.json"
         self.ear = ear.Ear(os.environ.get("PLEX_URL", "").strip(), os.environ.get("PLEX_TOKEN", "").strip(), self.add_log)
         self.films = False  # recognise the films, without changing the sound
@@ -353,6 +355,8 @@ class Probe:
         try:
             saved = json.loads(self.inputs_file.read_text())
             self.films, self.silence = (saved.get(k) is True for k in ("films", "silence"))
+            if self.keep:
+                self.keep.switch(saved.get("keep") is True)
         except (OSError, ValueError, AttributeError):
             pass
         try:
@@ -367,7 +371,7 @@ class Probe:
 
     def save(self):
         sessions = self.all_sessions()
-        self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence}))
+        self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence, "keep": self.keeps()}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
             json.dumps({"announced": self.announced, "label": self.label, "sessions": sessions})
@@ -383,6 +387,9 @@ class Probe:
         self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
         print(f"{source}: {line}", flush=True)
 
+    def keeps(self):
+        return bool(self.keep and self.keep.on)
+
     def all_sessions(self):
         c = self.current
         current = [c.as_dict()] if c and (c.packets or c.played or c.silent) else []
@@ -392,6 +399,8 @@ class Probe:
         if self.router and event["ev"] == "sender":
             self.router.airplay("connected")
         elif self.router and event["ev"] == "session":
+            if self.keep:
+                self.keep.session(event["type"])
             self.router.airplay("session")
             self.router.airplay_source.event("session")
         elif self.router and event["ev"] == "volume":
@@ -399,14 +408,20 @@ class Probe:
         elif event["ev"] in ("now", "artwork"):  # not in the log: it is nobody's business
             if self.router:
                 self.router.airplay_source.event(event["ev"], event.get("values"))
+                if event["ev"] == "now" and self.keep:
+                    self.keep.told(event["values"])
             elif os.environ.get("PROBE_LOG_TITLES"):  # for the tests
                 self.add_log("event", json.dumps(event, ensure_ascii=False))
             return
         kind, connection = event["ev"], event["conn"]
         if self.router and self.current and self.current.connection == connection:
+            if self.keep:
+                self.keep.event(event)
             if kind in ("pause", "play"):  # orders of a buffered stream
                 self.router.airplay_source.says_playing = kind == "play"
                 self.router.airplay("paused", kind == "pause")
+            elif kind == "teardown" and self.current.type == 96 and self.keep and self.keep.since:
+                pass  # an iPhone closes its stream at each pause
             elif kind == "teardown" or kind == "flush" and event["now"]:
                 self.router.airplay("cut")
             elif kind == "end":
@@ -522,11 +537,13 @@ class Probe:
             self.clear()
         elif path == "/api/control" and self.router:
             self.router.control(values.get("action"))
-        elif path == "/api/inputs" and self.router and any(type(values.get(k)) is bool for k in ("films", "silence")):
+        elif path == "/api/inputs" and self.router and any(type(values.get(k)) is bool for k in ("films", "silence", "keep")):
             with self.lock:
                 for k in ("films", "silence"):
                     if type(values.get(k)) is bool:
                         setattr(self, k, values[k])
+                if type(values.get("keep")) is bool and self.keep:
+                    self.keep.switch(values["keep"])
                 self.save()
             self.ear.switch(self.films)
         else:
@@ -562,6 +579,7 @@ class Probe:
                 "caldera": bool(self.router and "caldera" in self.router.sources and self.router.sources["caldera"].address),
                 "films": self.ear.state(),
                 "silence": self.silence,
+                "keep": self.keeps(),
                 "playing": self.now(),
                 "now": time.time(),
                 "sessions": self.all_sessions(),
@@ -683,7 +701,7 @@ def write_receiver_config():
     # At a pause of a buffered stream shairport-sync throws away what it has decoded, and an iPhone doesn't
     # send it again: that much is missing when it plays again. So no more than the relay needs. Without a
     # relay a long one lets the lead be measured, up to 5 seconds.
-    decoded = lead + 0.3 if SENDER else 5.0
+    decoded = lead + 0.3 if SENDER else float(os.environ.get("PROBE_DECODED") or 5)  # the other for the tests
     Path("/etc/shairport-sync.conf").write_text(
         f'general = {{\n  name = "{quote(NAME)[:50]}";\n  port = {AIRPLAY_PORT};\n'
         '  output_backend = "blockaudio";\n  mdns_backend = "avahi";\n'

@@ -21,6 +21,9 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
   off by default, hears the iPhone's short fade-out as it arrives instead. "Instant pause" on the sender's page makes it immediate, see below;
 - a pause keeps the speakers in use for up to 30 minutes, also when an iPhone connects again after 8 minutes, as it does: they get silence, or stay stopped with "Instant pause". They are
   free about 20 seconds after the source has disconnected;
+- the sound comes back about 2 s after play, as long as the source sends it in advance. "Keep the sound during a
+  pause", on the receiver's page and off by default, makes the speakers keep what they had: they start with it, about 0.5 s
+  after play. A trial, for AirPlay, and only if all the chosen speakers have "Instant pause". See `probe/keep.py`;
 - titles, artwork and the speakers' own play/pause/next buttons are relayed, but not yet tested with a
   real phone or speaker;
 - stereo, 44.1 kHz, 16 bits.
