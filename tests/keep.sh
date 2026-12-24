@@ -65,7 +65,7 @@ def check(what, kept=True, **settings):
             continue
         assert here, "silent"
         assert max(map(abs, errors)) < 6, errors
-        assert max(late, default=0) < 0.3, "the pause is late"
+        assert max(late, default=0) < (0.3 if kept else 1.2), "the pause is late"  # the other plays what it has
         assert numbers == list(range(numbers[0], numbers[0] + len(numbers))) or not kept, f"holes: {numbers}"
         if not settings.get("eq"):
             assert all(abs(loud - 3000 - 1000 * (n % 20)) < 300 for n, (_, loud) in zip(numbers, here)), "not the sound expected"
