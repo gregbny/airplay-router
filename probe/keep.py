@@ -10,6 +10,7 @@ after the sound is back. So the end that fades isn't given to the speakers, but 
 """
 
 import functools
+import struct
 import threading
 import time
 from array import array
@@ -41,6 +42,12 @@ def mix(audio, other, at):
 
 def ns(audio):
     return len(audio) // relay.FRAME * NS // relay.RATE
+
+
+def wav(audio):
+    size = len(audio)
+    return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + size, b"WAVE", b"fmt ", 16, 1, 2, relay.RATE,
+                       relay.RATE * relay.FRAME, relay.FRAME, 16, b"data", size) + audio
 
 
 def alone(method):
@@ -76,6 +83,8 @@ class Keep:
         self.lines = deque(maxlen=50)  # buffered: when the first position would be heard, by each packet
         self.first = None  # that position
         self.heard = None  # after a pause: the first sound that comes, for the log
+        self.recent = deque(maxlen=12)  # the last chunks as they came, about a second
+        self.joints = deque(maxlen=8)  # what the source sent around the last pauses, see sounds()
         self.loud = deque(maxlen=3)  # of the last chunks given to the speakers: what a fade is compared to
         self.reset()
         forwarder.keep = self
@@ -133,7 +142,7 @@ class Keep:
         if fade:  # what comes next is heard at its time: the sound kept ends sooner, so it starts later
             shift += ns(fade[1])
             self.over = fade[0] + shift, fade[1]
-        self.heard = levels(fade[1], self.WINDOW) if fade else [], bytearray()
+        self.heard = levels(fade[1], self.WINDOW) if fade else [], bytearray(), b"".join(self.recent).rstrip(b"\0")
         self.forwarder.sound_until = time.monotonic_ns() + self.AHEAD_NS
         self.forwarder.send(relay.control_record(resume=shift))
         self.log("keep", f"the sound goes on {shift / NS:.2f} s later, after a pause of {away / NS:.2f} s")
@@ -144,6 +153,8 @@ class Keep:
         sound = chunk.strip(b"\0")
         if self.heard and sound:
             self.listen(chunk)
+        if sound or not self.since:
+            self.recent.append(chunk)
         if self.over:
             at, fade = self.over
             if start + ns(chunk) > at:
@@ -192,13 +203,22 @@ class Keep:
             self.give(first, audio[:cut])
 
     def listen(self, chunk):
-        before, sound = self.heard
+        before, sound, last = self.heard
         silence = 0 if sound else len(chunk) - len(chunk.lstrip(b"\0"))
         sound += chunk[silence // relay.FRAME * relay.FRAME :]
-        if len(sound) >= 8 * self.WINDOW * relay.FRAME:
+        if len(sound) >= relay.RATE * relay.FRAME:
             first = bytes(sound[: 8 * self.WINDOW * relay.FRAME])
             self.log("keep", f"loudness by 50 ms: the end that fades {before}, then the source comes back with {levels(first, self.WINDOW)}")
+            last += bytes(-len(last) % relay.FRAME)
+            size = relay.RATE * relay.FRAME
+            self.joints.append(last[-size:].rjust(size, b"\0") + bytes(sound[:size]))
             self.heard = None
+
+    @alone
+    def sounds(self):
+        """The last pauses, to find out what is heard there: for each, the last second before it and the first after it,
+        as the source sent them. Only in memory."""
+        return wav(b"".join(self.joints))
 
     @alone
     def drop(self, why, go_on=False):

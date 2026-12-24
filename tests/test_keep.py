@@ -216,6 +216,9 @@ class KeepTest(unittest.TestCase):
         self.assertLessEqual(sum(loud < 7000 for loud in heard), 7)
         self.assertAlmostEqual(shift, 5.25, delta=0.02)
         self.assertIn("loudness by 50 ms", self.log[-1])
+        sound = self.keep.sounds()
+        self.assertEqual(len(sound), 44 + 2 * relay.RATE * relay.FRAME)
+        self.assertEqual(keep.levels(sound[44:], keep.Keep.WINDOW)[14:21], [4000, 2700, 1000, 280, 190, 45, 8000])
 
     def test_a_sound_that_stops_at_once_is_only_joined(self):
         heard, shift = self.joined([])

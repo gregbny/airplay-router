@@ -649,6 +649,8 @@ def make_handler(probe, page=HERE / "index.html"):
                 self.reply(200, picture, kind) if picture else self.reply(404, {"error": "no artwork"})
             elif self.path == "/report.txt":
                 self.reply(200, probe.report(), "text/plain")
+            elif self.path == "/pauses.wav" and getattr(probe, "keep", None):
+                self.reply(200, probe.keep.sounds(), "audio/wav")
             elif self.path in getattr(probe, "FILES", {}):
                 name, content_type = probe.FILES[self.path]
                 self.reply(200, (HERE / name).read_bytes(), content_type)
