@@ -89,12 +89,11 @@ ask(SENDER + "/api/speaker", {"id": speakers()["Room"]["id"], "buffered": True})
 time.sleep(4)
 
 print("Spotify starts", flush=True)
-listening = Listening(17)
+listening = Listening(65)  # long enough to see a reserve run out
 spotify("/play")
 found = listening.heard()
-spotify("/reserves")
-print("\n".join(l for l in logs("spotify").splitlines() if "reserve" in l), flush=True)
 steady(found)
+assert len(found["room"]["onsets"]) > 17
 assert all(3900 < one["peaks"][0] <= 4000 for one in found.values()), "the sound was changed on the way"
 now = ask(PROBE + "/api/now")
 print(now, flush=True)

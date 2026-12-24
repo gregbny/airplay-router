@@ -25,7 +25,7 @@ assert "--volume-passthrough" in sys.argv
 
 RATE, BLOCK = 44100, 1024  # frames
 state = {"status": "idle", "track": 4, "at": 0, "volume": int(sys.argv[sys.argv.index("-i") + 1]), "active": False}
-orders, clients, reserves, lock = [], [], [], threading.Condition()
+orders, clients, lock = [], [], threading.Condition()
 
 
 def tone(track, i):
@@ -73,7 +73,7 @@ def play():
         _fields_ = [("format", ctypes.c_int), ("rate", ctypes.c_uint32), ("channels", ctypes.c_uint8)]
 
     pulse, error = ctypes.CDLL("libpulse-simple.so.0"), ctypes.c_int()
-    pulse.pa_simple_new.restype, pulse.pa_simple_get_latency.restype = ctypes.c_void_p, ctypes.c_uint64
+    pulse.pa_simple_new.restype = ctypes.c_void_p
     out = ctypes.c_void_p(pulse.pa_simple_new(None, b"fake", 1, None, b"music", ctypes.byref(Format(5, RATE, 2)), None, None, ctypes.byref(error)))
     assert out, f"PulseAudio refuses: {error.value}"
     track = None
@@ -88,7 +88,6 @@ def play():
             block = sounds[track][start * 8 : (start + BLOCK) * 8]
             state["at"] += len(block) // 8
         assert pulse.pa_simple_write(out, block, len(block), ctypes.byref(error)) == 0
-        reserves.append(pulse.pa_simple_get_latency(out, None) // 1000)
 
 
 def load(track):
@@ -150,8 +149,6 @@ class Test(BaseHTTPRequestHandler):
             load(4)
         elif self.path == "/resume":
             command(None, {"command": "play"})
-        elif self.path == "/reserves":
-            print("reserve in ms:", reserves[-400::10], flush=True)
         body = b"\x89PNG\r\n\x1a\n" + bytes(3000) if self.path == "/cover.png" else json.dumps(orders).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
