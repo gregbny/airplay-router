@@ -1,4 +1,5 @@
 import json
+import struct
 import sys
 import tempfile
 import time
@@ -142,6 +143,97 @@ class KeepTest(unittest.TestCase):
                 self.assertEqual(self.sent, [{"hold": True}, {"cut": True}])
                 self.assertFalse(self.forwarder.held())
         self.assertFalse(self.file.exists())
+
+    def test_the_sender_leaves_during_the_pause(self):
+        """Or the next one would play on speakers that are still stopped."""
+        self.start()
+        self.forwarder.stop()
+        self.assertEqual(self.sent, [{"hold": True}, {"cut": True}, {"stop": True}])
+        self.assertFalse(self.forwarder.held())
+
+    def joined(self, fade, back=8000, pause=5):
+        """The end of the sound is known to a packet: up to 16 ms may be missing there.
+        A source at a constant loudness of 8000 that ends with `fade` [by 50 ms], then plays again.
+        Returns the loudness that the speakers play by 10 ms, and how long the pause was made."""
+        self.sent.clear()
+        records = []
+
+        def send(record):
+            magic, _, at = relay.RECORD.unpack(record[:relay.RECORD.size])
+            body = record[relay.RECORD.size:]
+            if magic == relay.AUDIO:
+                records.append((at, body))
+            else:
+                self.sent.append(json.loads(body))
+
+        self.router.active = inputs.AIRPLAY
+        self.forwarder.send = send
+        self.keep.session(96)
+        step, chunk = relay.RATE // 20, relay.CHUNK_FRAMES
+        sound = [8000] * step * 40
+        for level in fade:
+            sound += [level] * step
+        source = {0: sound, len(sound) + pause * relay.RATE: [back] * step * 40}  # by position
+        begin = self.clock.now + 2 * SECOND
+        packets = {(first + i) // 352: loud for first, part in source.items() for i, loud in enumerate(part) if loud}
+        last = max(source) + step * 40
+        position = 0
+        while position < last:
+            due = begin + position * SECOND // relay.RATE
+            self.clock.now = due - 2 * SECOND
+            self.keep.event({"ev": "packet", "conn": 1, "type": 96, "lead": 2000.0, "peak": packets.get(position // 352, 0)})
+            if position // 352 == (len(sound) + relay.RATE // 5) // 352:
+                self.pause()
+            out = position - 7 * relay.RATE // 10  # the sound itself goes on 0.7 s after it came
+            if out >= 0 and out // chunk != (out - 352) // chunk:
+                at = out // chunk * chunk
+                samples = [0] * chunk
+                for first, part in source.items():
+                    for i in range(max(at, first), min(at + chunk, first + len(part))):
+                        samples[i - at] = part[i - first]
+                self.forwarder.forward(begin + at * SECOND // relay.RATE, b"".join(struct.pack("<hh", v, v) for v in samples))
+            position += 352
+        self.assertEqual([next(iter(s)) for s in self.sent], ["hold", "resume"], self.log)
+        shift = self.sent[1]["resume"]
+        # as OwnTone does: what has a sound until the pause, then `shift` later what comes from there
+        kept = [(at, body) for at, body in records if at < begin + len(sound) * SECOND // relay.RATE and body.strip(b"\0")]
+        end = max(at + keep.ns(body.rstrip(b"\0")) for at, body in kept)
+        heard = {}
+        for late, wanted in ((shift, lambda m: m < end), (0, lambda m: m >= end + shift)):
+            for at, body in records:
+                for i, (left, _) in enumerate(struct.iter_unpack("<hh", body)):
+                    moment = at + i * SECOND // relay.RATE
+                    if wanted(moment):
+                        slot = (moment + late) // 10 ** 7
+                        heard[slot] = min(heard.get(slot, 99999), abs(left))
+        slots = sorted(heard)
+        self.assertEqual(slots, list(range(slots[0], slots[-1] + 1)))
+        return [heard[s] for s in slots[5:-20]], shift / SECOND
+
+    def test_the_end_that_fades_is_mixed_with_what_comes_next(self):
+        heard, shift = self.joined([4000, 2700, 1000, 280, 190, 45])
+        self.assertLessEqual(sum(loud < 3900 for loud in heard), 2)
+        self.assertLessEqual(sum(loud < 7000 for loud in heard), 7)
+        self.assertAlmostEqual(shift, 5.25, delta=0.02)
+        self.assertIn("loudness by 50 ms", self.log[-1])
+
+    def test_a_sound_that_stops_at_once_is_only_joined(self):
+        heard, shift = self.joined([])
+        self.assertLessEqual(sum(loud < 7000 for loud in heard), 2)
+        self.assertAlmostEqual(shift, 5, delta=0.02)
+
+    def test_a_fade_that_is_not_the_end_goes_on(self):
+        self.start()
+        sent = []
+        self.forwarder.send = sent.append
+        now = self.clock.now + SECOND
+        loud = [9000, 9000, 9000, 2000, 300, 100]
+        chunks = [struct.pack("<hh", v, v) * 4410 for v in loud] + [bytes(17640)] + [struct.pack("<hh", 9000, 9000) * 4410] * 5
+        for i, chunk in enumerate(chunks):
+            self.keep.forward(now + i * SECOND // 10, chunk)
+        got = [relay.RECORD.unpack(r[:relay.RECORD.size])[2] for r in sent if r[relay.RECORD.size:].strip(b"\0")]
+        self.assertEqual(got, sorted(got))
+        self.assertGreaterEqual(sum(len(r) - relay.RECORD.size for r in sent if r[relay.RECORD.size:].strip(b"\0")), 17640 * 8)
 
     def test_a_buffered_pause(self):
         """The source goes back a little: what matters is where it says it is."""

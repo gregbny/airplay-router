@@ -196,6 +196,8 @@ class Forwarder:
                     start, chunk = chunker.take()
                     if chunk and self.held():  # nothing is lost
                         self.forward(start, chunk)
+                    if self.held():
+                        self.keep.settle()
                 if flags & STOP and not self.router:
                     self.stop()  # else at the end of the connection: an iPhone closes its stream at each pause
                 if flags & TIMED and audio:
@@ -213,7 +215,10 @@ class Forwarder:
         if sound:
             self.source_until = start + len(chunk) // FRAME * 1_000_000_000 // RATE
         if start >= self.quiet_until:
-            self.send(audio_record(start, chunk))
+            if self.keep:
+                self.keep.forward(start, chunk)
+            else:
+                self.send(audio_record(start, chunk))
             if sound:
                 self.sound_until = self.source_until
             if self.ear:
@@ -242,7 +247,7 @@ class Forwarder:
     def stop(self):
         """Nothing more to play: the speakers are released."""
         if self.held():
-            self.keep.reset()
+            self.cut()  # or they would stay stopped, whatever plays next
         self.send(control_record(stop=True))
 
     def cut(self):

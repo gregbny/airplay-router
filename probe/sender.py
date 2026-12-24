@@ -33,6 +33,11 @@ COMMANDS = "/run/relay-commands.sock"
 CALIBRATION_DIR = Path("/run/calibration")
 CALIBRATION_LEAD = 10  # seconds: the speakers connect and measure our clock
 DROPPED = re.compile(r"The AirPlay \d device '(.+)' failed$")  # as OwnTone's player.c says it
+# A speaker may refuse to connect once, for instance a HomePod just after our container has restarted. OwnTone
+# then unticks it, or leaves it until the next time.
+REFUSED = re.compile(r"The AirPlay \d device '(.+)' (?:requires a valid PIN|failed to activate)")
+AGAIN_SECONDS = (3, 10, 30, 60)
+CONNECTED = re.compile(r"Clock of '(.+)' (?:ready|unknown)")
 SHORT_LEAD = 4  # when they are already connected
 MORE_SECONDS = 25  # the page may be closed in the middle of several measures
 # A speaker with its own stream follows a new delay while it plays, up to this far from the delay it
@@ -65,6 +70,7 @@ class Sender:
         self.told = None  # what OwnTone knows of it
         self.log = deque(maxlen=600)
         self.dropped = set()  # names of the speakers that closed their connection
+        self.refused = {}  # name of a speaker that didn't connect: how many times
         self.volume = None
         self.new_session = True
         self.calibration = None
@@ -98,7 +104,29 @@ class Sender:
         self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
         if source == "owntone" and (failed := DROPPED.search(line)):
             self.dropped.add(failed[1])
+        if source == "owntone" and (refused := REFUSED.search(line)):
+            self.try_again(refused[1])
+        if source == "owntone" and (connected := CONNECTED.search(line)):
+            self.refused.pop(connected[1], None)
         print(f"{source}: {line}", flush=True)
+
+    def try_again(self, name):
+        times = self.refused[name] = self.refused.get(name, 0) + 1
+        if times > len(AGAIN_SECONDS):
+            del self.refused[name]
+            return
+
+        def connect():
+            if self.refused.get(name) != times:
+                return  # unticked, or connected meanwhile
+            for speaker in self.speakers() or []:
+                if speaker["name"] == name:
+                    self.add_log("sender", f"{name} didn't connect, trying again ({times})")
+                    self.change({"id": speaker["id"], "selected": True})
+
+        timer = threading.Timer(AGAIN_SECONDS[times - 1], connect)
+        timer.daemon = True
+        timer.start()
 
     def ask(self, path, method="GET", body=None):
         data = None if body is None else json.dumps(body).encode()
@@ -427,6 +455,8 @@ class Sender:
             self.put(speaker, {"selected": False})
             values["selected"] = True
         if type(values.get("selected")) is bool:
+            if not values["selected"]:
+                self.refused.pop(known[speaker]["name"], None)
             if values["selected"] and self.volume is not None:
                 self.put(speaker, {"volume": self.volume})
             self.put(speaker, {"selected": values["selected"]})

@@ -274,6 +274,39 @@ class SenderTest(unittest.TestCase):
         self.sender.control({"session": True})
         self.assertEqual(self.puts[1:], [])
 
+    def test_a_speaker_that_refuses_to_connect_is_tried_again(self):
+        """A HomePod did, once, two minutes after our container had restarted."""
+        waits = []
+
+        class Timer:
+            def __init__(self, seconds, call):
+                waits.append((seconds, call))
+
+            def start(self):
+                pass
+
+        patch = unittest.mock.patch.object(sender.threading, "Timer", Timer)
+        patch.start()
+        self.addCleanup(patch.stop)
+        refusal = "player: The AirPlay 2 device 'Salon' requires a valid PIN or password"
+        self.outputs[1]["selected"] = False  # OwnTone does it
+        self.sender.add_log("owntone", refusal)
+        self.assertEqual((waits[0][0], self.puts), (3, []))
+        waits[0][1]()
+        self.assertEqual(self.puts, [("2", {"selected": True})])
+        self.sender.add_log("owntone", "player: The AirPlay 2 device 'Salon' failed to activate")
+        self.assertEqual(waits[1][0], 10)
+        self.sender.add_log("owntone", "airplay: Clock of 'Salon' ready 30 ms after connecting")
+        waits[1][1]()  # it is connected
+        self.assertEqual(len(self.puts), 1)
+        self.sender.add_log("owntone", refusal)
+        self.sender.change({"id": "2", "selected": False})
+        waits[2][1]()  # the user doesn't want it any more
+        self.assertEqual(self.puts[1:], [("2", {"selected": False})])
+        for _ in range(9):
+            self.sender.add_log("owntone", refusal)
+        self.assertEqual([w[0] for w in waits[3:7]], [3, 10, 30, 60])
+
     def test_a_buffered_speaker_reconnects_and_may_refuse(self):
         self.sender.change({"id": "2", "buffered": True})
         self.assertEqual(self.puts, [("2", {"selected": False}), ("2", {"selected": True})])

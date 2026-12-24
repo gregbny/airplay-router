@@ -12,7 +12,7 @@ index 72f83c8..3cef59b 100644
    rtsp.c \
    mdns/mdns.c mdns/mdns_record.c mdns/mdns_record_set.c mdns/mdns_registry.c mdns/mdns_services.c \
 diff --git a/ap2_buffered_audio_processor.c b/ap2_buffered_audio_processor.c
-index 9d79a5a..1da76ca 100644
+index 9d79a5a..ef1645a 100644
 --- a/ap2_buffered_audio_processor.c
 +++ b/ap2_buffered_audio_processor.c
 @@ -24,6 +24,7 @@
@@ -23,18 +23,26 @@ index 9d79a5a..1da76ca 100644
  #include "ap2_buffered_audio_processor.h"
  #include "common.h"
  #include "utilities/rtsp_message_utilities.h"
-@@ -222,7 +223,9 @@ void *rtp_buffered_audio_processor(void *arg) {
+@@ -209,6 +210,7 @@ void *rtp_buffered_audio_processor(void *arg) {
+   int play_enabled = 0;
+ 
+   int very_early_packets_signalled = 0;
++  conn->probe_kept = 0; // a pause of the stream before
+   // double requested_lead_time = 0.0; // normal lead time minimum -- maybe  it should be about 0.1
+ 
+   // wait until our timing information is valid
+@@ -222,7 +224,9 @@ void *rtp_buffered_audio_processor(void *arg) {
      if ((play_enabled == 0) && (conn->ap2_play_enabled != 0)) {
        // play newly started
        debug_conn(2, conn, "Play started.");
 -      new_audio_block_needed = 1;
-+      if (conn->probe_kept == 0)
++      if ((conn->probe_kept == 0) || (blocks_read == 0)) // that pause may be of the stream before
 +        new_audio_block_needed = 1;
 +      conn->probe_kept = 0;
      }
  
      if ((play_enabled != 0) && (conn->ap2_play_enabled == 0)) {
-@@ -600,10 +603,15 @@ void *rtp_buffered_audio_processor(void *arg) {
+@@ -600,10 +604,15 @@ void *rtp_buffered_audio_processor(void *arg) {
          if (have_valid_time != 0) {
            // calculate the lead time to make sure it's not too early...
            int64_t lead_time = buffer_should_be_time - get_absolute_time_in_ns();
@@ -51,7 +59,7 @@ index 9d79a5a..1da76ca 100644
  
              // try to identify blocks that are timed to before the last buffer, and drop 'em
              int64_t time_from_last_buffer_time =
-@@ -786,6 +794,8 @@ void *rtp_buffered_audio_processor(void *arg) {
+@@ -786,6 +795,8 @@ void *rtp_buffered_audio_processor(void *arg) {
                           seq_no, 1.0 * lead_time * 1E-9,
                           config.audio_decoded_buffer_desired_length);
                very_early_packets_signalled = 1;

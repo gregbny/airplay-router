@@ -279,6 +279,19 @@ wait("a buffered source", lambda: ask(PROBE + "/api/state")["sessions"][-1]["typ
 time.sleep(8)
 compare("buffered source", 14)
 print(ask(PROBE + "/api/state")["sessions"][-1], flush=True)
+
+# It leaves during a pause that was to keep the sound: the next one must be heard
+ask(PROBE + "/api/inputs", "POST", {"keep": True})
+ask(OWNTONE + "/api/player/pause", "PUT")
+time.sleep(2)
+ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"selected": False})
+time.sleep(3)
+ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"selected": True})
+ask(OWNTONE + "/api/player/play", "PUT")
+time.sleep(10)
+compare("another stream after such a pause", 10)
+print("\n".join(l for l in sender_log().splitlines()[-40:] if " sender: " in l), flush=True)
+ask(PROBE + "/api/inputs", "POST", {"keep": False})
 ask(OWNTONE + "/api/player/stop", "PUT")
 wait("speakers released", lambda: not ask(SENDER + "/api/state")["playing"], 30)
 with urllib.request.urlopen(SENDER + "/report.txt", timeout=5) as response:
