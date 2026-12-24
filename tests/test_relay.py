@@ -170,6 +170,16 @@ class RelayTest(unittest.TestCase):
         forwarder.sound_until = time.monotonic_ns() - 1  # an iPhone tells its pause when it is heard
         forwarder.paused(True)
         self.assertEqual((forwarder.quiet_until, len(cuts)), (0, 1))
+        forwarder.sound_until = time.monotonic_ns() + 10**9
+        forwarder.source_until = time.monotonic_ns() + 1_800_000_000
+        count = len(sent)
+        forwarder.paused(True, asked=True)  # a button: the phone goes on for a moment, and tells its pause later
+        for lead in (1.9, 2.1, 2.3, 2.5):
+            self.assertEqual(play(lead), count, lead)
+        forwarder.paused(True)
+        self.assertEqual(play(2.7), count)
+        self.assertEqual(play(3.2), count + 1)  # it was silent since: this is a new start
+        self.assertEqual(play(3.3), count + 2)
         forwarder.router = type("Router", (), {"offer": lambda *_: True})()
         for router, expected in ((forwarder.router, 0), (None, 1)):  # with a router, only the end of the connection counts
             stops, forwarder.router = [], router

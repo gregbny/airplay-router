@@ -187,6 +187,10 @@ class ProbeTest(unittest.TestCase):
         self.probe.event({"ev": "mrp", "conn": 1, "type": 38, "state": -1, "player": 0})
         self.probe.event({"ev": "mrp", "conn": 2, "type": 4, "state": 2, "player": 7})
         self.assertEqual(calls, [True, False])
+        source = self.probe.router.airplay_source
+        self.assertTrue(source.says_playing)  # this one also says when it pauses
+        self.probe.event({"ev": "teardown", "conn": 1})
+        self.assertFalse(source.says_playing)
         self.stream([2000.0], kind=103)  # it has its own orders
         for state in (1, 2):
             self.probe.event({"ev": "mrp", "conn": 1, "type": 4, "state": state, "player": 7})

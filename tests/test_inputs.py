@@ -93,6 +93,31 @@ class InputsTest(unittest.TestCase):
         self.assertEqual((self.forwarder.quiet_until, len(self.forwarder.controls())), (0, count))
         self.assertEqual(orders, ["play_pause"] * 3)
 
+    def test_the_state_shown_does_not_flicker(self):
+        source, state = self.router.airplay_source, lambda: self.router.now()["state"]
+        source.control = lambda action: None
+        self.router.airplay("session")
+        source.event("now", {"kMRMediaRemoteNowPlayingInfoTitle": "A"})
+        loud = b"\1" * relay.FRAME
+        self.router.offer("airplay", loud)
+        self.assertEqual(state(), "playing")
+        self.forwarder.sound_until = time.monotonic_ns() + 10 ** 9
+        self.router.control("pause")
+        self.router.offer("airplay", loud)  # what the phone still sends
+        self.assertEqual(state(), "paused")
+        self.later(5)
+        self.router.control("play")
+        self.assertEqual((state(), source.playing), ("playing", False))  # its sound isn't there yet
+        self.forwarder.sound_until = time.monotonic_ns() + 10 ** 9
+        self.router.airplay("paused", True)  # the pause of before, told late
+        self.assertEqual((self.forwarder.quiet_until, state()), (0, "playing"))
+        self.router.starting_until = 0
+        self.assertEqual(state(), "paused")  # it didn't listen
+        source.says_playing = True  # a silence in the music
+        self.assertEqual(state(), "playing")
+        self.router.control("pause")
+        self.assertEqual(state(), "paused")
+
     def later(self, seconds):
         """As if this time had passed for the router."""
         self.router.heard -= int(seconds * 1e9)

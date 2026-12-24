@@ -49,6 +49,8 @@ class Router:
     QUIET_NS = 5 * NS  # a source silent for this long starts again when it is heard, and takes over
     AWAKE_NS = 590 * NS  # the sender keeps the speakers this long in a pause, see relay.Receiver.PAUSE_SECONDS
     RELEASE_NS = 7 * NS  # and this long after a stop
+    STARTING_NS = 6 * NS  # an iPhone's sound comes this long after a button at most
+    LATE_NS = 2 * NS  # and it may still tell the pause that was before that button
 
     def __init__(self, forwarder, log, run_dir):
         self.forwarder = forwarder
@@ -61,6 +63,7 @@ class Router:
         self.fresh = set()  # sources that said they start
         self.heard = -self.QUIET_NS
         self.awake_until = 0
+        self.starting_until = 0  # play was asked, its sound isn't there yet
         self.airplay_volume = None  # dB
         self.volume_timer = None
         forwarder.router = self
@@ -74,6 +77,8 @@ class Router:
     def airplay(self, order, value=None):
         """An order of the AirPlay sender. Those of a sender that isn't heard are kept for later."""
         with self.lock:
+            if order == "paused" and value and time.monotonic_ns() < self.starting_until - self.STARTING_NS + self.LATE_NS:
+                return
             if order == "volume":
                 self.airplay_volume = value
             starts = order in ("connected", "session") or order == "paused" and not value
@@ -135,9 +140,15 @@ class Router:
     def now(self):
         """What plays, or None."""
         source, active = self.source(), self.active or AIRPLAY
+        now, moment = None, time.monotonic_ns()
         if source is self.airplay_source:  # an app may not say that it pauses: listen
-            source.set_playing(time.monotonic_ns() - self.heard < 2 * NS)
-        now = source.now()
+            quiet = moment < self.forwarder.quiet_until  # paused, though the app may still send its sound
+            source.set_playing(not quiet and (moment - self.heard < 2 * NS or source.says_playing))
+            now = source.now()
+            if now and not quiet and moment < self.starting_until:
+                now["state"] = "playing"
+        else:
+            now = source.now()
         return now and {"source": active, **now}
 
     def control(self, action):
@@ -149,8 +160,10 @@ class Router:
             just_paused = time.monotonic_ns() < self.forwarder.quiet_until
             sounding = time.monotonic_ns() - self.heard < NS
             if action == "pause" or action == "play_pause" and sounding and not just_paused:
-                self.forwarder.paused(True)
+                self.starting_until = 0
+                self.forwarder.paused(True, asked=True)
             elif action in ("play", "play_pause"):
+                self.starting_until = time.monotonic_ns() + self.STARTING_NS
                 self.forwarder.paused(False)
         source.order(action)
 
@@ -160,9 +173,9 @@ class Router:
         while True:
             time.sleep(0.5)
             now = self.now()
-            if not now or now["state"] != "playing":
-                continue
             source = self.source()
+            if not now or not source.playing:
+                continue
             key = (now["source"], self.forwarder.connections, tuple(source.track.items()))
             start = time.monotonic_ns() // 1_000_000 - now["position_ms"]
             if key == told and abs(start - began) < 2000:
@@ -257,10 +270,11 @@ class AirPlay(Playing):
         self.run_dir = run_dir
         self.log = log
         self.picture = None
+        self.says_playing = False  # by an app that also says when it pauses: a silence is then in the music
 
     def event(self, kind, values=None):
         if kind == "session":
-            self.track, self.picture = {}, None
+            self.track, self.picture, self.says_playing = {}, None, False
         elif kind == "artwork":  # comes before the title it goes with
             self.picture = (self.run_dir / "artwork").as_uri() + f"#{time.time_ns()}"
             if self.track:

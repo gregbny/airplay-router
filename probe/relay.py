@@ -156,6 +156,8 @@ class Forwarder:
     """Receiver side: from the blockaudio pipe to the sender's container."""
 
     REALTIME_LEAD_NS = 2_000_000_000
+    ASKED_NS = 5_000_000_000  # an iPhone goes on for a second or so after a speaker's button, 2 s ahead
+    RESTART_NS = 250_000_000  # sound after that much silence: it has paused, and plays again
 
     def __init__(self, address, log):
         self.address = address
@@ -168,7 +170,9 @@ class Forwarder:
         self.connections = 0
         self.chunks = 0
         self.quiet_until = 0  # play time: the audio due before it is dropped, the sender's container fills in
+        self.asked = False  # quiet because of a button, not because the source said so
         self.sound_until = 0  # play time of the last sound sent
+        self.source_until = 0  # the same for the last one received
         self.on_command = lambda command: None  # a button of a speaker
         self.ear = None  # also gets the audio, see ear.py
         self.router = None  # when there are other sources than AirPlay, see inputs.py
@@ -193,20 +197,29 @@ class Forwarder:
                         self.chunks += 1
                         if self.router and not self.router.offer("airplay", chunk):
                             continue
+                        sound = chunk.strip(b"\0")
+                        if self.asked and sound and start - self.source_until > self.RESTART_NS:
+                            self.quiet_until, self.asked = 0, False
+                        if sound:
+                            self.source_until = start + len(chunk) // FRAME * 1_000_000_000 // RATE
                         if start >= self.quiet_until:
                             self.send(audio_record(start, chunk))
-                            if chunk.strip(b"\0"):
-                                self.sound_until = start + len(chunk) // FRAME * 1_000_000_000 // RATE
+                            if sound:
+                                self.sound_until = self.source_until
                             if self.ear:
                                 self.ear.hear(start, chunk)
 
-    def paused(self, paused):
+    def paused(self, paused, asked=False):
         """A realtime stream goes on during a pause, with silence. What it sent before the
         pause is up to 2 s ahead: drop it. Later audio plays, so a wrong pause is short.
-        An iPhone only tells its pause once it is heard: there is then nothing left to stop."""
-        if paused and self.sound_until < time.monotonic_ns():
+        An iPhone only tells its pause once it is heard: there is then nothing left to stop.
+        `asked`: by a button, the source hasn't paused yet. What it sends until then is dropped too,
+        or the speakers would start again for a moment."""
+        now = time.monotonic_ns()
+        if paused and self.sound_until < now:
             return
-        self.quiet_until = time.monotonic_ns() + self.REALTIME_LEAD_NS if paused else 0
+        self.quiet_until = max(self.quiet_until, now + (self.ASKED_NS if asked else self.REALTIME_LEAD_NS)) if paused else 0
+        self.asked = paused and (asked or self.asked)
         if paused:
             self.cut()
 
@@ -231,7 +244,7 @@ class Forwarder:
         self.send(control_record(connected=True, begin=begin))
 
     def session(self):
-        self.quiet_until = 0
+        self.quiet_until, self.asked = 0, False
         self.send(control_record(session=True))
 
     def send(self, record):

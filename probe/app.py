@@ -336,6 +336,7 @@ class Probe:
         self.past = []  # finished sessions, as dictionaries
         self.current = None
         self.senders = {}  # connection number -> what the sender says about itself
+        self.tellers = set()  # connections that say when they pause
         self.log = deque(maxlen=1000)
         self.wire = Wire(AIRPLAY_PORT)
         self.forwarder = relay.Forwarder(SENDER, self.add_log) if SENDER else None
@@ -404,11 +405,14 @@ class Probe:
         kind, connection = event["ev"], event["conn"]
         if self.router and self.current and self.current.connection == connection:
             if kind in ("pause", "play"):  # orders of a buffered stream
+                self.router.airplay_source.says_playing = kind == "play"
                 self.router.airplay("paused", kind == "pause")
             elif kind == "teardown" or kind == "flush" and event["now"]:
                 self.router.airplay("cut")
             elif kind == "end":
                 self.router.airplay("stop")
+            if kind in ("teardown", "end"):
+                self.router.airplay_source.says_playing = False
         with self.lock:
             if kind == "command" and event["state"] in (1, 2, 3):
                 self.playback_state(connection, event["state"])
@@ -471,8 +475,12 @@ class Probe:
         before, c.players[player] = c.players.get(player), state
         if not self.router or c.type != 96 or state == before:
             return
+        if state == 1:
+            self.router.airplay_source.says_playing = c.connection in self.tellers
         if state == 2 and before == 1:
             c.paused = True
+            self.tellers.add(c.connection)
+            self.router.airplay_source.says_playing = False
             self.add_log("probe", "the source says that it pauses")
             self.router.airplay("paused", True)
         elif state == 1 and c.paused:
