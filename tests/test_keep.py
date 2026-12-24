@@ -225,6 +225,12 @@ class KeepTest(unittest.TestCase):
         self.assertLessEqual(sum(loud < 7000 for loud in heard), 2)
         self.assertAlmostEqual(shift, 5, delta=0.02)
 
+    def test_a_note_that_ends_is_not_made_louder(self):
+        heard, shift = self.joined([4000, 1500, 700])
+        self.assertEqual(max(heard), 8000)
+        self.assertLessEqual(min(heard[190:225]), 1500, heard[190:225])
+        self.assertAlmostEqual(shift, 5, delta=0.02)
+
     def test_a_fade_that_is_not_the_end_goes_on(self):
         self.start()
         sent = []

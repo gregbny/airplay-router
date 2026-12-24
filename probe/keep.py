@@ -116,6 +116,7 @@ class Keep:
     MOVED_SECONDS = 2  # in the track
     FADE_NS = 300 * MS  # the end of the sound that waits during a pause: does it fade?
     WINDOW = relay.RATE // 20
+    FADED = 32  # 30 dB less in the last 50 ms: Plexamp goes down by 40 or more, a note that ends seldom does
     OVERLAP = relay.RATE // 50  # frames: longer than the hole there may be, up to 16 ms
 
     def __init__(self, forwarder, source, log, file):
@@ -246,7 +247,7 @@ class Keep:
         audio = bytes(audio[: (end + relay.FRAME - 1) // relay.FRAME * relay.FRAME])
         loud = levels(audio, self.WINDOW)
         before, cut = max([*loud, *(max(levels(chunk, relay.RATE)) for chunk in self.given)], default=0), len(audio)
-        if loud and loud[-1] < before / 4:
+        if loud and loud[-1] < before / self.FADED:
             self.normal, self.faded = loudness(b"".join(self.given) or audio), loud
             audio = ramp(unfade(audio, self.normal), self.OVERLAP)
             cut = max(0, len(audio) - self.OVERLAP * relay.FRAME)
