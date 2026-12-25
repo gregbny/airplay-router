@@ -101,6 +101,8 @@ jobs:
           cache-from: type=gha
       - run: tests/keep.sh airplay-router:test
         timeout-minutes: 8
+      - run: tests/pauses.sh airplay-router:test 60
+        timeout-minutes: 3
 
   publish:
     needs: [airplay, inputs, films, pause]

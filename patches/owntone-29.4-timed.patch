@@ -180,10 +180,10 @@ index cf0fee0..63d1cd4 100644
      {
        buffer_full_cb();
 diff --git a/src/inputs/pipe.c b/src/inputs/pipe.c
-index 83a0300..4a2b4d7 100644
+index 83a0300..105e68c 100644
 --- a/src/inputs/pipe.c
 +++ b/src/inputs/pipe.c
-@@ -98,6 +98,11 @@ struct pipe
+@@ -98,7 +98,13 @@ struct pipe
    char *path;           // Path
    enum pipetype type;   // PCM (audio) or metadata
    event_callback_fn cb; // Callback when there is data to read
@@ -193,34 +193,51 @@ index 83a0300..4a2b4d7 100644
 +  struct evbuffer *raw; // Bytes read that don't make a complete record yet
 +  struct timespec ts;   // Time of the first sample of the last record
    struct event *ev;     // Event for the callback
++  struct event *again;  // airplay-router: brings the event back after a while
  
    struct pipe *next;
-@@ -192,6 +197,8 @@ pipe_create(const char *path, int id, enum pipetype type, event_callback_fn cb)
+ };
+@@ -192,6 +198,10 @@ pipe_create(const char *path, int id, enum pipetype type, event_callback_fn cb)
  static void
  pipe_free(struct pipe *pipe)
  {
 +  if (pipe->raw)
 +    evbuffer_free(pipe->raw);
++  if (pipe->again)
++    event_free(pipe->again);
    free(pipe->path);
    free(pipe);
  }
-@@ -707,6 +714,15 @@ pipe_metadata_parse(enum pipe_metadata_msg *out_msg, struct pipe_metadata_prepar
+@@ -707,6 +717,28 @@ pipe_metadata_parse(enum pipe_metadata_msg *out_msg, struct pipe_metadata_prepar
  /* ------------------------------ PIPE WATCHING ----------------------------- */
  /*                                 Thread: pipe                               */
  
 +// airplay-router: the event is gone once this has been called, and only comes back when an input stops. If none could
 +// start, for instance because the library is being scanned, nothing would ever play again.
 +static void
++pipe_again_cb(evutil_socket_t fd, short event, void *arg)
++{
++  struct pipe *pipe = arg;
++
++  if (pipe->ev)
++    event_add(pipe->ev, NULL);
++}
++
++static void
 +pipe_try_again(struct pipe *pipe)
 +{
-+  usleep(500000);
-+  event_add(pipe->ev, NULL);
++  struct timeval wait = { .tv_usec = 500000 };
++
++  if (!pipe->again)
++    CHECK_NULL(L_PLAYER, pipe->again = evtimer_new(evbase_pipe, pipe_again_cb, pipe));
++
++  evtimer_add(pipe->again, &wait);
 +}
 +
  // Some data arrived on a pipe we watch - let's autostart playback
  static void
  pipe_read_cb(evutil_socket_t fd, short event, void *arg)
-@@ -718,12 +734,14 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
+@@ -718,12 +750,14 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
    ret = player_get_status(&status);
    if (status.id == pipe->id)
      {
@@ -236,7 +253,7 @@ index 83a0300..4a2b4d7 100644
        return;
      }
  
-@@ -735,6 +753,7 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
+@@ -735,6 +769,7 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
    if (ret < 0)
      {
        DPRINTF(E_LOG, L_PLAYER, "Autostarting pipe '%s' (fd %d) failed\n", pipe->path, fd);
@@ -244,7 +261,35 @@ index 83a0300..4a2b4d7 100644
        return;
      }
  
-@@ -1041,6 +1060,9 @@ setup(struct input_source *source)
+@@ -927,6 +962,27 @@ pipe_metadata_watch_add(void *arg)
+ }
+ 
+ 
++// airplay-router: these two ran in the worker threads, where the one of an input that stops and the one of the next
++// input, just after, could free the same buffer. Here one comes after the other, and never during a read.
++static enum command_state
++pipe_metadata_open(void *arg, int *retval)
++{
++  pipe_metadata_watch_add(arg);
++
++  *retval = 0;
++  return COMMAND_END;
++}
++
++static enum command_state
++pipe_metadata_close(void *arg, int *retval)
++{
++  pipe_metadata_watch_del(NULL);
++
++  *retval = 0;
++  return COMMAND_END;
++}
++
++
+ /* ----------------------- PIPE WATCH THREAD START/STOP --------------------- */
+ /*                             Thread: filescanner                            */
+ 
+@@ -1041,8 +1097,12 @@ setup(struct input_source *source)
  
    pipe->fd = fd;
    pipe->is_autostarted = (source->id == pipe_autostart_id);
@@ -252,9 +297,24 @@ index 83a0300..4a2b4d7 100644
 +  if (pipe->is_timed)
 +    CHECK_NULL(L_PLAYER, pipe->raw = evbuffer_new());
  
-   worker_execute(pipe_metadata_watch_add, source->path, strlen(source->path) + 1, 0);
+-  worker_execute(pipe_metadata_watch_add, source->path, strlen(source->path) + 1, 0);
++  if (tid_pipe)
++    commands_exec_async(cmdbase, pipe_metadata_open, strdup(source->path));
  
-@@ -1085,6 +1107,107 @@ stop(struct input_source *source)
+   source->input_ctx = pipe;
+ 
+@@ -1074,8 +1134,8 @@ stop(struct input_source *source)
+       commands_exec_async(cmdbase, pipe_watch_reset, cmdarg);
+     }
+ 
+-  if (pipe_metadata.pipe)
+-    worker_execute(pipe_metadata_watch_del, NULL, 0, 0);
++  if (tid_pipe)
++    commands_exec_async(cmdbase, pipe_metadata_close, NULL);
+ 
+   pipe_free(pipe);
+ 
+@@ -1085,6 +1145,107 @@ stop(struct input_source *source)
    return 0;
  }
  
@@ -362,7 +422,7 @@ index 83a0300..4a2b4d7 100644
  static int
  play(struct input_source *source)
  {
-@@ -1092,6 +1215,9 @@ play(struct input_source *source)
+@@ -1092,6 +1253,9 @@ play(struct input_source *source)
    short flags;
    int ret;
  
@@ -372,7 +432,7 @@ index 83a0300..4a2b4d7 100644
    ret = evbuffer_read(source->evbuf, pipe->fd, PIPE_READ_MAX);
    if ((ret == 0) && (pipe->is_autostarted))
      {
-@@ -1188,6 +1314,7 @@ struct input_definition input_pipe =
+@@ -1188,6 +1352,7 @@ struct input_definition input_pipe =
    .play = play,
    .stop = stop,
    .metadata_get = metadata_get,
