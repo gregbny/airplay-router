@@ -180,7 +180,7 @@ index cf0fee0..63d1cd4 100644
      {
        buffer_full_cb();
 diff --git a/src/inputs/pipe.c b/src/inputs/pipe.c
-index 83a0300..273aef6 100644
+index 83a0300..4a2b4d7 100644
 --- a/src/inputs/pipe.c
 +++ b/src/inputs/pipe.c
 @@ -98,6 +98,11 @@ struct pipe
@@ -208,8 +208,8 @@ index 83a0300..273aef6 100644
  /* ------------------------------ PIPE WATCHING ----------------------------- */
  /*                                 Thread: pipe                               */
  
-+// airplay-router: the event is gone once this has been called, and only comes back when a playback stops. If none
-+// could start, for instance because the library is being scanned, nothing would ever play again.
++// airplay-router: the event is gone once this has been called, and only comes back when an input stops. If none could
++// start, for instance because the library is being scanned, nothing would ever play again.
 +static void
 +pipe_try_again(struct pipe *pipe)
 +{
@@ -220,7 +220,15 @@ index 83a0300..273aef6 100644
  // Some data arrived on a pipe we watch - let's autostart playback
  static void
  pipe_read_cb(evutil_socket_t fd, short event, void *arg)
-@@ -724,6 +740,7 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
+@@ -718,12 +734,14 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
+   ret = player_get_status(&status);
+   if (status.id == pipe->id)
+     {
+-      DPRINTF(E_INFO, L_PLAYER, "Pipe '%s' already playing\n", pipe->path);
++      DPRINTF(E_DBG, L_PLAYER, "Pipe '%s' already playing\n", pipe->path);
++      pipe_try_again(pipe); // airplay-router: it may only be playing out what was read before the input stopped
+       return; // We are already playing the pipe
+     }
    else if (ret < 0)
      {
        DPRINTF(E_LOG, L_PLAYER, "Pipe autostart of '%s' failed because state of player is unknown\n", pipe->path);
@@ -228,7 +236,7 @@ index 83a0300..273aef6 100644
        return;
      }
  
-@@ -735,6 +752,7 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
+@@ -735,6 +753,7 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
    if (ret < 0)
      {
        DPRINTF(E_LOG, L_PLAYER, "Autostarting pipe '%s' (fd %d) failed\n", pipe->path, fd);
@@ -236,7 +244,7 @@ index 83a0300..273aef6 100644
        return;
      }
  
-@@ -1041,6 +1059,9 @@ setup(struct input_source *source)
+@@ -1041,6 +1060,9 @@ setup(struct input_source *source)
  
    pipe->fd = fd;
    pipe->is_autostarted = (source->id == pipe_autostart_id);
@@ -246,7 +254,7 @@ index 83a0300..273aef6 100644
  
    worker_execute(pipe_metadata_watch_add, source->path, strlen(source->path) + 1, 0);
  
-@@ -1085,6 +1106,98 @@ stop(struct input_source *source)
+@@ -1085,6 +1107,107 @@ stop(struct input_source *source)
    return 0;
  }
  
@@ -260,16 +268,25 @@ index 83a0300..273aef6 100644
 +};
 +#define TIMED_LENGTH_MAX 262144
 +
-+// Returns 1 if a record was moved to source->evbuf, 0 if there is none yet, -1 if out of step
++// Returns 1 if a record was moved to source->evbuf, 0 if there is none yet, -1 on error
 +static int
 +timed_record_get(struct input_source *source, struct pipe *pipe)
 +{
 +  struct timed_header header;
++  struct evbuffer_ptr next;
 +
-+  if (evbuffer_copyout(pipe->raw, &header, sizeof(header)) < (ev_ssize_t)sizeof(header))
-+    return 0;
-+  if (memcmp(header.magic, "ARTR", 4) != 0 || header.length == 0 || header.length > TIMED_LENGTH_MAX || header.ns <= 0)
-+    return -1;
++  while (1)
++    {
++      if (evbuffer_copyout(pipe->raw, &header, sizeof(header)) < (ev_ssize_t)sizeof(header))
++	return 0;
++      if (memcmp(header.magic, "ARTR", 4) == 0 && header.length > 0 && header.length <= TIMED_LENGTH_MAX && header.ns > 0)
++	break;
++
++      // Out of step: the writer gave up in the middle of a record. Go on with the next one.
++      evbuffer_drain(pipe->raw, 1);
++      next = evbuffer_search(pipe->raw, "ARTR", 4, NULL);
++      evbuffer_drain(pipe->raw, next.pos >= 0 ? (size_t)next.pos : evbuffer_get_length(pipe->raw) - 3);
++    }
 +  if (evbuffer_get_length(pipe->raw) < sizeof(header) + header.length)
 +    return 0;
 +
@@ -345,7 +362,7 @@ index 83a0300..273aef6 100644
  static int
  play(struct input_source *source)
  {
-@@ -1092,6 +1205,9 @@ play(struct input_source *source)
+@@ -1092,6 +1215,9 @@ play(struct input_source *source)
    short flags;
    int ret;
  
@@ -355,7 +372,7 @@ index 83a0300..273aef6 100644
    ret = evbuffer_read(source->evbuf, pipe->fd, PIPE_READ_MAX);
    if ((ret == 0) && (pipe->is_autostarted))
      {
-@@ -1188,6 +1304,7 @@ struct input_definition input_pipe =
+@@ -1188,6 +1314,7 @@ struct input_definition input_pipe =
    .play = play,
    .stop = stop,
    .metadata_get = metadata_get,
