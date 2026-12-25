@@ -53,6 +53,8 @@ class Router:
     RELEASE_NS = 7 * NS  # and this long after a stop
     STARTING_NS = 6 * NS  # an iPhone's sound comes this long after a button at most
     LATE_NS = 2 * NS  # and it may still tell the pause that was before that button
+    LET_GO_SECONDS = 2.5  # an iPhone that hands its music over to another player stops by itself in that time
+    JUMP = 25  # points: an app that puts the volume at 100% from further away has lost it, nobody asked for that
 
     def __init__(self, forwarder, log, run_dir):
         self.forwarder = forwarder
@@ -83,13 +85,16 @@ class Router:
                 return
             if order == "volume":
                 self.airplay_volume = value
+            elif order == "connected":
+                self.airplay_volume = None
             starts = order in ("connected", "session") or order == "paused" and not value
             if not self.airplay_active():
+                # An iPhone that commands Caldera opens a session here too, and sends silence: only a sound takes over
                 if starts:
                     self.fresh.add(AIRPLAY)
-                if self.sounding() or not starts:
-                    return
-                self.take(AIRPLAY)
+                    if not self.sounding():
+                        self.forwarder.connected()  # the speakers can get ready
+                return
             self.active = AIRPLAY
             method = getattr(self.forwarder, {"volume": "set_volume"}.get(order, order))
             method(*(() if value is None else (value,)))
@@ -128,13 +133,32 @@ class Router:
                 self.log("inputs", f"{name} takes over from {previous}")
                 if sounding or self.forwarder.held():
                     self.forwarder.cut()
-                self.source(previous).order("pause")
-            if name == AIRPLAY:
-                if self.airplay_volume is not None:
-                    self.forwarder.set_volume(self.airplay_volume)
-            elif self.sources[name].volume is not None:
-                self.forwarder.set_percent(self.sources[name].volume)
+                self.let_go(previous)
+            volume = self.airplay_volume if name == AIRPLAY else self.sources[name].volume
+            if name == AIRPLAY and volume is not None:
+                volume = relay.percent(volume)
+            if volume is not None:
+                if previous and self.forwarder.volume is not None:  # another player never makes it louder by itself
+                    volume = min(volume, self.forwarder.volume)
+                self.forwarder.set_percent(volume)
+                self.share_volume()
             self.forwarder.connected(begin=name != AIRPLAY)
+            if name == AIRPLAY and previous:
+                self.forwarder.session()
+
+    def let_go(self, name):
+        """Pauses the source that isn't heard any more. An iPhone may have handed its music over to the new one, which it
+        commands now: told to pause, it would pause that one. So only if it still plays after a while."""
+        if name != AIRPLAY:
+            return self.source(name).order("pause")
+
+        def check():
+            if self.active != name and time.monotonic_ns() - self.sounds.get(name, -self.QUIET_NS) < NS:
+                self.source(name).order("pause")
+
+        timer = threading.Timer(self.LET_GO_SECONDS, check)
+        timer.daemon = True
+        timer.start()
 
     def source(self, name=None):
         return self.sources.get(name or self.active, self.airplay_source)
@@ -219,10 +243,18 @@ class Router:
                 self.forwarder.send(relay.control_record(stop=True))
 
     def volume(self, name, percent):
+        """The volume that a source has now."""
         with self.lock:
-            if name == self.active and percent != self.forwarder.volume:
-                self.forwarder.set_percent(percent)
-                self.share_volume()
+            now = self.forwarder.volume
+            if name != self.active or percent == now:
+                return
+            if percent == 100 and now is not None and now < 100 - self.JUMP:
+                self.log("inputs", f"the volume of {name} jumps from {now} to 100: ignored")
+                self.sources[name].set_volume(now)
+                return
+            self.log("inputs", f"volume {percent}, by {name}")
+            self.forwarder.set_percent(percent)
+            self.share_volume()
 
     def share_volume(self):
         """A source that starts later starts at the volume of now, once it has settled."""
@@ -758,6 +790,7 @@ class Caldera(Remote):
     def __init__(self, router, port=None):
         super().__init__(router, port)
         self.command = 0
+        self.ordered = None  # who moved its slider last, for the log
         self.asked = threading.Event()  # an order was given: see at once what it changed
 
     def start(self):
@@ -790,7 +823,9 @@ class Caldera(Remote):
 
     def ask_volume(self, **values):
         """See caldera/front.py: Caldera's slider is the speakers' volume."""
-        return json.loads(ask(f"http://{self.address}:{self.ARTWORK_PORT}/volume?{urllib.parse.urlencode(values)}", timeout=15))["volume"]
+        answer = json.loads(ask(f"http://{self.address}:{self.ARTWORK_PORT}/volume?{urllib.parse.urlencode(values)}", timeout=15))
+        self.ordered = answer.get("by")
+        return answer["volume"]
 
     def watch_volume(self):
         known = None
@@ -802,7 +837,10 @@ class Caldera(Remote):
             try:
                 if known is None and self.router.forwarder.volume is not None:  # it has just come: the speakers' one is right
                     self.ask_volume(set=self.router.forwarder.volume)
+                before = known
                 known = self.volume = self.ask_volume(**({} if known is None else {"known": known}))
+                if known != before and self.ordered:
+                    self.router.log("caldera", f"its volume is {known} ({self.ordered})")
                 self.router.volume(self.name, known)
             except Exception:  # an older container, or none any more
                 known = None

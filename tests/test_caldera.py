@@ -46,6 +46,19 @@ class Caldera(BaseHTTPRequestHandler):
             self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\n\r\n" + self.connection.recv(100).upper())
             self.close_connection = True
             return
+        if path == "/:/eventsource/notifications":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()  # without a length: until it closes
+            self.close_connection = True
+            told = None
+            while s.up:
+                if told != s.serial:
+                    told = s.serial
+                    state = json.dumps({"playerName": "Été", "state": "playing", "volume": s.volume})
+                    self.wfile.write(f'event: state\ndata: {state}\n\nevent: signalPath\ndata: {{"version":1}}\n\n'.encode())
+                time.sleep(0.01)
+            return
         if path == front.EVENTS:
             self.send_response(200)
             self.send_header("Transfer-Encoding", "chunked")
@@ -163,10 +176,32 @@ class CalderaTest(unittest.TestCase):
         self.assertEqual(told, [45, 20])
         self.ask(f"/player/playback/setSinkVolume?sink={OTHER}&volume=7")  # another player of the house
         self.assertEqual(self.inside.orders[-1], f"/player/playback/setSinkVolume?sink={OTHER}&volume=7")
-        until(lambda: self.inside.volume == 100)  # by another way than this one: it plays at 100% again
-        self.assertEqual(self.shown(), 60)
+        until(lambda: self.inside.volume == 100)  # as if through another player: it plays at 100% again, and it counts
+        until(lambda: self.shown() == 7)
         self.ask("/player/playback/setParameters?volume=loud")
-        self.assertEqual(self.shown(), 60)
+        self.assertEqual(self.shown(), 7)
+
+    def test_the_other_stream_of_events(self):
+        """On which another Caldera, or an app, follows this one: it got no answer at all."""
+        router, told, caldera = self.router(31)
+        until(lambda: caldera.volume == 31)
+        app = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        app.request("GET", "/:/eventsource/notifications")
+        events = app.getresponse()
+        self.assertEqual(events.getheader("Content-Type"), "text/event-stream")
+
+        def seen(name="state"):
+            while line := events.readline().decode():
+                if line == f"event: {name}\n":
+                    return json.loads(events.readline().decode()[5:])
+
+        self.assertEqual(seen(), {"playerName": "Été", "state": "playing", "volume": 31})
+        self.assertEqual(seen("signalPath"), {"version": 1})
+        self.ask(f"/player/playback/setSinkVolume?sink={OURS}&volume=45")
+        while (state := seen())["volume"] != 45:  # Caldera tells its state again too
+            self.assertEqual(state["volume"], 31)
+        self.inside.up = False
+        self.assertIsNotNone(events.read())
 
     def test_it_never_starts_loud(self):
         """The speakers' volume isn't known either."""

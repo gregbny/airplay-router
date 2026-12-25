@@ -25,6 +25,7 @@ class Volume:
         self.changed = threading.Condition()
         self.level = self.FIRST
         self.asked = -self.LINKED
+        self.by = ""  # who gave the last order, for the router's log
         self.identifier = self.uuid = None  # Caldera's
         self.events = {}  # name: the last one, as Caldera sent it
         self.serial = 0  # of the last event, or of the last change of the volume
@@ -64,13 +65,14 @@ class Volume:
 
     # What Caldera is told
 
-    def order(self, path):
+    def order(self, path, by=""):
         """The order for Caldera, instead of this one that sets the volume."""
         url = urlparse(path)
         values = parse_qs(url.query)
         ours = url.path == "/player/playback/setParameters" or url.path == "/player/playback/setSinkVolume" and values.get("sink", [None])[0] in (self.uuid, None)
         if not ours or "volume" not in values or not self.linked():
             return path
+        self.by = f"{by} {url.path.rpartition('/')[2]}={values['volume'][0][:6]}"
         try:
             self.set(float(values["volume"][0]))
         except (ValueError, OverflowError):
@@ -84,11 +86,14 @@ class Volume:
 
     def event(self, name, data):
         """The event for the apps."""
-        if not self.linked() or name not in ("players", "routes"):
+        if not self.linked() or name not in ("players", "routes", "state"):
             return data
         try:
             entries = json.loads(data)
-            for entry in entries:
+            if name == "state":  # of Caldera itself, on the stream of one player
+                if "volume" in entries:
+                    entries["volume"] = self.level
+            for entry in entries if name != "state" else ():
                 if self.uuid and entry.get("uuid" if name == "players" else "playerUuid") == self.uuid:
                     entry["volume"] = self.level
             return json.dumps(entries, separators=(",", ":"), ensure_ascii=False)
@@ -109,8 +114,10 @@ class Volume:
             self.events[name] = data
             self.serial += 1
             self.changed.notify_all()
-        if own not in (None, 100) and self.linked():
-            self.log(f"its own volume was set to {own}, back to 100")  # by an app that didn't come through here
+        if own not in (None, 100) and self.linked():  # an app went through another Caldera of the house
+            self.log(f"its volume was set to {own} by another player")
+            self.by = f"another player={own}"
+            self.set(own)
             self.full()
 
     def follow(self):
@@ -166,7 +173,7 @@ class Front(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         call = http.client.HTTPConnection("127.0.0.1", self.volume.inside, timeout=60)
         try:
-            call.putrequest(self.command, self.volume.order(path), skip_accept_encoding=True, skip_host=True)
+            call.putrequest(self.command, self.volume.order(path, self.client_address[0].removeprefix("::ffff:")), skip_accept_encoding=True, skip_host=True)
             for name, value in self.headers.items():
                 if name.lower() not in HOP:
                     call.putheader(name, value)
@@ -174,6 +181,8 @@ class Front(BaseHTTPRequestHandler):
                 call.putheader("Content-Length", str(len(body)))
             call.endheaders(body or None)
             answer = call.getresponse()
+            if (answer.getheader("Content-Type") or "").startswith("text/event-stream"):
+                return self.follow(call, answer)
             sound = answer.read()
         except (OSError, http.client.HTTPException):
             self.close_connection = True
@@ -223,6 +232,73 @@ class Front(BaseHTTPRequestHandler):
             text = (text or ":\n\n").encode()
             self.wfile.write(b"%x\r\n%s\r\n" % (len(text), text))
             self.wfile.flush()
+
+    def follow(self, call, answer):
+        """Another stream of events, which has no end: the other players and the apps follow a player on it. Each event
+        goes on as it comes, and the last state again when the volume changes."""
+        volume = self.volume
+        self.close_connection = True
+        sock = answer.fp.raw._sock
+        sock.settimeout(None)
+        sending, states = threading.Lock(), {}
+
+        def send(text):
+            text = text.encode()
+            with sending:
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(text), text))
+                self.wfile.flush()
+
+        def tell(name, data):
+            data = volume.event(name, data)
+            states[name] = data
+            send(f"event: {name}\n" + "".join(f"data: {line}\n" for line in data.split("\n")) + "\n")
+
+        def watch():
+            level = volume.level
+            try:
+                while not over.is_set():
+                    with volume.changed:
+                        volume.changed.wait_for(lambda: volume.level != level or over.is_set(), self.HEARTBEAT)
+                        new, level = volume.level != level, volume.level
+                    if over.is_set():
+                        return
+                    if not new:
+                        send(":\n\n")
+                    elif last and volume.event("state", last[0]) != states.get("state"):
+                        tell("state", last[0])
+            except OSError:
+                sock.shutdown(socket.SHUT_RDWR)  # the app has gone
+
+        over, last = threading.Event(), []
+        self.send_response_only(answer.status, answer.reason)
+        for name, value in answer.getheaders():
+            if name.lower() not in HOP:
+                self.send_header(name, value)
+        self.send_header("Connection", "keep-alive")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self.wfile.flush()
+        threading.Thread(target=watch, daemon=True).start()
+        try:
+            name, data = "message", []
+            while line := answer.readline():
+                line = line.decode(errors="replace").rstrip("\r\n")
+                if line.startswith("event:"):
+                    name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data.append(line[5:].removeprefix(" "))
+                elif not line:
+                    if data:
+                        if name == "state":
+                            last[:] = ["\n".join(data)]
+                        tell(name, "\n".join(data))
+                    name, data = "message", []
+                else:
+                    send(line + "\n")
+            with sending:
+                self.wfile.write(b"0\r\n\r\n")
+        finally:
+            over.set()
 
     def tunnel(self):
         """A WebSocket: as it is."""

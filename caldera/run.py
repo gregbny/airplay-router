@@ -140,11 +140,12 @@ class Artwork(BaseHTTPRequestHandler):
     def tell_volume(self, values):
         """`set`: the speakers have that one. `known`: answered once it is another one."""
         if "set" in values:
+            self.volume.by = "the speakers"
             self.volume.set(values["set"])
             level = self.volume.level
         else:
             level = self.volume.wait(values.get("known"))
-        self.answer("application/json", json.dumps({"volume": level}).encode())
+        self.answer("application/json", json.dumps({"volume": level, "by": self.volume.by}).encode())
 
     def answer(self, kind, body):
         self.send_response(200)

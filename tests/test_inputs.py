@@ -137,12 +137,15 @@ class InputsTest(unittest.TestCase):
     def test_the_last_source_that_starts_is_heard(self):
         music, paused = Source(self.router), []
         self.router.airplay_source.order = paused.append
+        self.router.LET_GO_SECONDS = 0.1
         self.router.airplay("session")
         self.router.airplay("volume", -15)
         self.assertTrue(self.router.offer("airplay", SOUND))
         self.assertFalse(self.router.offer("music", SILENCE))  # nothing to hear yet
         self.assertTrue(self.router.offer("music", SOUND))
-        self.assertEqual((paused, self.router.active), (["pause"], "music"))
+        self.assertEqual((paused, self.router.active), ([], "music"))
+        self.assertFalse(self.router.offer("airplay", SOUND))  # it goes on: it isn't the one that handed over
+        until(lambda: paused == ["pause"])
         self.assertEqual(self.forwarder.controls()[-3:], [{"cut": True}, {"volume": 30}, {"connected": True, "begin": True}])
         for order in (("volume", -3), ("cut",), ("paused", True)):  # of a sender that isn't heard
             self.router.airplay(*order)
@@ -151,15 +154,50 @@ class InputsTest(unittest.TestCase):
         self.router.airplay("paused", False)  # play pressed on the phone
         self.assertTrue(self.router.offer("airplay", SOUND))
         self.assertEqual((music.orders, self.router.active), (["pause"], "airplay"))
-        self.assertIn({"volume": 90}, self.forwarder.controls()[-3:])
+        self.assertIn({"volume": 30}, self.forwarder.controls()[-4:])  # not 90, as the phone has it: never louder by itself
 
     def test_a_paused_source_gives_way_to_a_new_airplay_session(self):
-        Source(self.router)
+        music = Source(self.router)
         self.router.offer("music", SOUND)
         self.router.cut("music")
         self.router.airplay("session")
-        self.assertEqual(self.router.active, "airplay")
+        self.assertTrue(self.router.offer("airplay", SOUND))
+        self.assertEqual((self.router.active, music.orders), ("airplay", ["pause"]))
         self.assertEqual(self.forwarder.controls()[-1], {"session": True})
+
+    def test_a_phone_that_commands_caldera(self):
+        """What an iPhone did on 25 December 2026: a session here, with silence only, at each order to Caldera."""
+        music, told, paused = Source(self.router), [], []
+        music.set_volume = told.append
+        self.router.airplay_source.order = paused.append
+        self.router.LET_GO_SECONDS = 0.1
+        for order in (("connected",), ("session",), ("volume", -24)):
+            self.router.airplay(*order)
+        self.assertTrue(self.router.offer("airplay", SOUND))
+        self.assertTrue(self.router.offer("music", SOUND))  # it hands its music over
+        self.assertEqual(self.forwarder.volume, 20)
+        self.router.sounds["airplay"] -= 2 * inputs.NS  # that long ago
+        time.sleep(0.2)
+        music.set_playing(True)
+        self.router.cut("music")  # another track: nothing for a moment
+        self.router.airplay("session")
+        self.assertFalse(self.router.offer("airplay", SILENCE))
+        self.assertTrue(self.router.offer("music", SOUND))
+        time.sleep(0.2)
+        self.assertEqual((self.router.active, music.orders, paused), ("music", [], []))
+        self.router.volume("music", 53)
+        self.router.airplay("volume", 0.0)  # what its app does by itself
+        self.assertEqual(self.forwarder.volume, 53)
+        self.router.volume("music", 100)
+        self.assertEqual((self.forwarder.volume, told[-1]), (53, 53))
+        self.router.volume("music", 80)
+        self.router.volume("music", 100)
+        self.assertEqual(self.forwarder.volume, 100)
+        self.router.volume("music", 40)
+        self.router.airplay("volume", 0.0)
+        self.router.airplay("paused", False)  # the phone plays here again, with its volume at the top
+        self.assertTrue(self.router.offer("airplay", SOUND))
+        self.assertEqual((self.router.active, self.forwarder.volume), ("airplay", 40))
 
     def feed(self, music, chunks):
         pipe = os.pipe()
