@@ -45,10 +45,11 @@ def sent_again(before, after, window=0.15, alike=0.8):
 
 def after(tail, sound, alike=0.8):
     """The bytes of `sound` to leave out when it begins before the end of `tail`, which was already played: all until
-    after it. None if it isn't there. At another rate the samples fall elsewhere: 0.93 for the same noise."""
+    after it. None if it isn't there. Without the highest sounds: after a change of rate, its samples may fall half-way
+    between the first ones."""
     import numpy as np
 
-    a, b = (np.frombuffer(x, "<i2").astype(np.float64).reshape(-1, 2).mean(axis=1) for x in (tail, sound))
+    a, b = (np.convolve(np.frombuffer(x, "<i2").astype(np.float64).reshape(-1, 2).mean(axis=1), np.ones(6) / 6, "same") for x in (tail, sound))
     if not 0 < len(a) <= len(b):
         return None
     length = 1 << (len(a) + len(b)).bit_length()

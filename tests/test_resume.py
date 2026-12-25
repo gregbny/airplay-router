@@ -77,6 +77,19 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(len(found), 6)
         self.assertEqual(resume.sent_again(noise[: 4 * RATE].tobytes(), noise[4 * RATE : 5 * RATE].tobytes()), [])
 
+    def test_where_to_go_on(self):
+        """The noise the least like itself, whose samples may fall half-way between the first ones: 48 kHz made 44.1 again."""
+        noise = np.random.default_rng(4).standard_normal(3 * RATE // 2) * 170
+
+        def raw(sound):
+            return np.repeat(np.round(sound).astype("<i2")[:, None], 2, 1).tobytes()
+
+        for at, off in ((20000, 0), (5001, 0.5), (60000, 0.5), (30000, -0.4)):
+            moved = np.fft.irfft(np.fft.rfft(noise) * np.exp(-2j * np.pi * np.fft.rfftfreq(len(noise)) * off), len(noise))
+            found = resume.after(raw(noise[at - 4410 : at]), raw(moved))
+            self.assertAlmostEqual((found or 0) / 4, at, delta=1)
+        self.assertIsNone(resume.after(raw(noise[:4410]), raw(noise[5000:])))
+
     def test_a_hole_in_what_it_sends_again(self):
         line, = self.play(4, hole=0.25)
         self.assertRegex(line, r"its last (1999|2000|2001) ms then 1(749|750|751) ms")
