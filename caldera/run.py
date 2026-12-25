@@ -16,7 +16,7 @@ import urllib.request
 import xml.etree.ElementTree as ElementTree
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import front
 
@@ -130,9 +130,18 @@ class Artwork(BaseHTTPRequestHandler):
                 protocol = "http"  # no certificate is for an address
             except ValueError:
                 pass
-            picture = urllib.request.Request(f"{protocol}://{host}:{line.get('port') or 32400}{self.path}", headers={"X-Plex-Token": token() or ""})
-            with urllib.request.urlopen(picture, timeout=4) as response:
-                body, kind = response.read(5_000_000), response.headers.get("Content-Type", "image/jpeg")
+            # A cover can weigh 10 MB: Plex makes it light. As it is if it can't
+            light = "/photo/:/transcode?" + urlencode({"width": 800, "height": 800, "minSize": 1, "upscale": 0, "format": "jpeg", "url": self.path})
+            for path in (light, self.path):
+                try:
+                    picture = urllib.request.Request(f"{protocol}://{host}:{line.get('port') or 32400}{path}", headers={"X-Plex-Token": token() or ""})
+                    with urllib.request.urlopen(picture, timeout=5) as response:
+                        body, kind = response.read(1 << 24), response.headers.get("Content-Type", "image/jpeg")
+                    if kind.startswith("image/"):
+                        break
+                except OSError:
+                    if path == self.path:
+                        raise
         except (OSError, ValueError, StopIteration, ElementTree.ParseError):
             return self.send_error(404)
         self.answer(kind, body)

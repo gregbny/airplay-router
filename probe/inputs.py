@@ -54,6 +54,7 @@ class Router:
     STARTING_NS = 6 * NS  # an iPhone's sound comes this long after a button at most
     LATE_NS = 2 * NS  # and it may still tell the pause that was before that button
     LET_GO_SECONDS = 2.5  # an iPhone that hands its music over to another player stops by itself in that time
+    COVER_TRIES = 4
     JUMP, TOP = 25, 88  # points, %: from so far to the top at once, it's an app that believes the volume was at 100%.
     # Caldera's own is, and the Calderas of the house tell each other: one step down from there is 94
 
@@ -199,10 +200,17 @@ class Router:
     def announce(self):
         """Tells the sender's container, and so the speakers, what plays."""
         self.told = self.began = None
+        self.missing = 0  # covers that didn't come, for this track
         while True:
             time.sleep(0.5)
             with relay.going_on(self.log, "inputs"):
+                if self.forwarder.ear:
+                    self.forwarder.ear.plays(self.music())
                 self.announce_new()
+
+    def music(self):
+        """Rather than a video: what comes from a music player, or has an album. A video over AirPlay has a title at most."""
+        return not self.airplay_active() or bool(self.airplay_source.track.get("album"))
 
     def announce_new(self):
         now = self.now()
@@ -211,10 +219,20 @@ class Router:
             return
         key = (now["source"], self.forwarder.connections, tuple(source.track.items()))
         start = time.monotonic_ns() // 1_000_000 - now["position_ms"]
-        if key == self.told and abs(start - self.began) < 2000:
+        again = key == self.told and 0 < self.missing < self.COVER_TRIES
+        if key == self.told and abs(start - self.began) < 2000 and not again:
             return
+        if again and time.monotonic() < self.next_try:
+            return
+        url = source.track.get("artwork")
+        picture = artwork(url)
+        self.missing = 0 if picture or not url else self.missing + 1 if again else 1
+        self.next_try = time.monotonic() + 3
+        if self.missing:
+            self.log("inputs", f"the cover doesn't come ({self.missing}/{self.COVER_TRIES})")
+            if again:
+                return
         self.told, self.began = key, start
-        picture = artwork(source.track.get("artwork"))
         if not picture or len(picture) > MAX_PICTURE or picture[:2] != b"\xff\xd8":
             picture = no_artwork()  # without any, the speakers would keep the one of the track before
         self.forwarder.send(relay.control_record(now={
@@ -227,7 +245,7 @@ class Router:
     def send(self, name, play_time, audio):
         if self.offer(name, audio):
             self.forwarder.play(play_time, audio)
-            if self.forwarder.ear and self.forwarder.ear.upmix:
+            if self.forwarder.ear and self.forwarder.ear.guesses():
                 self.forwarder.ear.hear(play_time, audio)
 
     def cut(self, name):
@@ -257,6 +275,16 @@ class Router:
             self.forwarder.set_percent(percent)
             self.share_volume()
 
+    def adopt(self, percent):
+        """The volume that was set on the speakers themselves."""
+        with self.lock:
+            self.log("inputs", f"volume {percent}, by the speakers")
+            self.forwarder.adopt(percent)
+            source = self.sources.get(self.active)
+            self.share_volume()
+        if source:
+            source.set_volume(percent)
+
     def share_volume(self):
         """A source that starts later starts at the volume of now, once it has settled."""
         if self.volume_timer:
@@ -270,6 +298,54 @@ class Router:
         self.volume_timer = threading.Timer(1, share)
         self.volume_timer.daemon = True
         self.volume_timer.start()
+
+
+class Volsync:
+    """wiim-volsync (github.com/gregbny/wiim-volsync) moves the volume of a HomePod by itself, and its WiiM follows. Here
+    its page is read, never written to: once that volume has settled, it is the one of the router and its sources."""
+
+    PORT = 8089
+    EVERY, STILL, QUIET = 1, 1.5, 4  # s: between two looks, for that volume to settle, and after a change here
+
+    def __init__(self, router, log, follows):
+        self.router, self.log = router, log
+        self.follows = follows  # whether that speaker takes the router's volume
+        self.address = ""
+        self.ours = self.theirs = None  # (volume, since when)
+        self.failed = False
+
+    def start(self):
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        while True:
+            time.sleep(self.EVERY)
+            if not self.address:
+                continue
+            try:
+                host = self.address if ":" in self.address else f"{self.address}:{self.PORT}"
+                self.look(json.loads(ask(f"http://{host}/api/state"))["state"], time.monotonic())
+                self.failed = False
+            except Exception as error:  # whatever it answered
+                if not self.failed:
+                    self.log("inputs", f"wiim-volsync doesn't tell the volume: {error!r}")
+                self.failed = True
+
+    def look(self, state, now):
+        ours, theirs = self.router.forwarder.volume, state.get("homepod_volume")
+        if theirs is None or not state.get("homepod_connected"):
+            self.theirs = None
+            return
+        theirs = round(theirs)
+        if not self.ours or self.ours[0] != ours:
+            self.ours = ours, now
+        if not self.theirs or self.theirs[0] != theirs:
+            self.theirs = theirs, now
+        if (ours is None or abs(theirs - ours) < 2 or now - self.ours[1] < self.QUIET or now - self.theirs[1] < self.STILL
+                or not self.router.sounding() or not self.follows(state.get("homepod_name"))):
+            return
+        self.router.adopt(theirs)
+        self.ours = theirs, now
 
 
 class Playing:
@@ -536,7 +612,7 @@ def artwork(url):
         return None
     if url not in pictures:
         try:
-            with urllib.request.urlopen(url, timeout=5) as response:
+            with urllib.request.urlopen(url, timeout=12) as response:
                 picture = light(response.read(1 << 24))
         except (OSError, ValueError, http.client.HTTPException):
             return None

@@ -75,6 +75,7 @@ class Sender:
         self.offsets = {}  # id: ms, later if positive
         self.connected_offsets = {}  # id: the offset when we last made it connect
         self.eqs = {}  # id: for one speaker, on top of the common one
+        self.unsure = False  # whether the speakers may have another volume than the one OwnTone gave them
         self.profiles = {}  # name: settings of all the speakers
         self.seen = set()  # every speaker found so far
         self.now = None  # what plays, as the receiver tells it
@@ -488,6 +489,8 @@ class Sender:
                 self.add_log("sender", f"OwnTone can't cut the sound: {error}")
         if values.get("session"):
             self.new_session = True
+        if "adopted" in values:  # set on the speakers themselves: OwnTone doesn't know
+            self.volume, self.unsure = int(values["adopted"]), True
         if "volume" in values:
             self.volume = int(values["volume"])
             self.apply_volume(everyone=self.new_session)
@@ -526,8 +529,9 @@ class Sender:
         """`everyone`: OwnTone sends a volume to each speaker when it connects, so none may be
         left with an old, maybe loud, one. After that the fixed speakers are left alone."""
         for speaker in self.speakers() or []:
-            if (speaker["follow"] or everyone) and speaker["volume"] != self.volume:
+            if (speaker["follow"] or everyone) and (speaker["volume"] != self.volume or self.unsure):
                 self.put(speaker["id"], {"volume": self.volume})
+        self.unsure = False
 
     def put(self, speaker, values):
         try:

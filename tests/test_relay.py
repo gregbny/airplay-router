@@ -402,6 +402,17 @@ class SenderTest(unittest.TestCase):
         saved = json.loads((self.path / "sender.json").read_text())
         self.assertEqual((saved["fixed"], saved["buffered"], saved["channels"]), (["2"], [], {}))
 
+    def test_a_volume_set_on_the_speakers(self):
+        self.sender.control({"session": True})
+        self.sender.control({"volume": 50})
+        self.puts.clear()
+        self.sender.control({"adopted": 36})  # they have it already
+        self.assertEqual((self.puts, self.sender.volume), ([], 36))
+        for output in self.outputs:
+            output["volume"] = 50  # what OwnTone believes
+        self.sender.control({"volume": 50})
+        self.assertEqual(self.puts, [("1", {"volume": 50}), ("2", {"volume": 50})])
+
     def test_speakers_get_ready_as_soon_as_a_sender_connects(self):
         begun = []
         self.sender.receiver.begin = lambda: begun.append(len(self.puts))

@@ -8,6 +8,7 @@ the sender's container (see relay.py and sender.py). Standard library only.
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -64,6 +65,13 @@ CONFLICT_HELP = (
     "another mDNS service owns this IP address, so the speaker can't be announced: "
     "give the container its own IP address (Unraid: network type Custom: br0)"
 )
+
+
+def volsync_address(text):
+    text = str(text).strip()
+    if text and not re.fullmatch(r"[A-Za-z0-9.-]{1,80}(:[0-9]{1,5})?", text):
+        raise ValueError("volsync")
+    return text
 
 
 def percentile(histogram, fraction):
@@ -366,11 +374,12 @@ class Probe:
         self.wire = Wire(AIRPLAY_PORT)
         self.forwarder = relay.Forwarder(SENDER, self.add_log) if SENDER else None
         self.router = inputs.Router(self.forwarder, self.add_log, run_dir) if SENDER else None
+        self.volsync = inputs.Volsync(self.router, self.add_log, self.follows) if SENDER else None
         self.keep = keep.Keep(self.forwarder, self.router.airplay_source, self.add_log, run_dir / "keep") if SENDER else None
         self.inputs_file = data_dir / "inputs.json"
         self.ear = ear.Ear(os.environ.get("PLEX_URL", "").strip(), os.environ.get("PLEX_TOKEN", "").strip(), self.add_log)
         self.films = False  # recognise the films
-        self.replace = self.evening = self.upmix = False  # and play their 5.1, with the loud parts held back
+        self.replace = self.evening = self.upmix = self.upmix_music = False  # and play their 5.1, with the loud parts held back
         self.bass = 0.0  # dB, in the films
         self.strength = 60  # %, of a 5.1 made out of the stereo: how far it goes from the stereo
         self.silence = False  # a realtime stream that goes silent at once is paused
@@ -384,7 +393,10 @@ class Probe:
     def load(self):
         try:
             saved = json.loads(self.inputs_file.read_text())
-            self.films, self.silence, self.replace, self.evening, self.upmix = (saved.get(k) is True for k in ("films", "silence", "replace", "evening", "upmix"))
+            self.films, self.silence, self.replace, self.evening, self.upmix, self.upmix_music = (
+                saved.get(k) is True for k in ("films", "silence", "replace", "evening", "upmix", "upmix_music"))
+            if self.volsync:
+                self.volsync.address = volsync_address(saved.get("volsync", ""))
             if type(saved.get("bass")) in (int, float):
                 self.bass = max(-12.0, min(6.0, float(saved["bass"])))
             if type(saved.get("strength")) is int:
@@ -410,7 +422,8 @@ class Probe:
     def save(self):
         sessions = self.all_sessions()
         self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence, "keep": self.keeps(),
-                                               "replace": self.replace, "evening": self.evening, "upmix": self.upmix, "strength": self.strength, "bass": self.bass, "model": self.model,
+                                               "replace": self.replace, "evening": self.evening, "upmix": self.upmix, "upmix_music": self.upmix_music,
+                                               "volsync": self.volsync.address if self.volsync else "", "strength": self.strength, "bass": self.bass, "model": self.model,
                                                **({"name": self.name} if self.name != NAME else {})}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
@@ -572,6 +585,11 @@ class Probe:
         if self.services and "shairport" in self.services.processes:
             self.services.processes["shairport"].terminate()  # it is started again
 
+    def follows(self, name):
+        """Whether that speaker is chosen, and takes the volume of the router."""
+        status, body, _ = self.pass_on("/api/state")
+        return status == 200 and any(s["name"] == name and s["chosen"] and s["follow"] for s in json.loads(body)["speakers"] or [])
+
     def pass_on(self, path, values=None):
         """An answer of the sender's container, for our page: its status, body and type."""
         if not SENDER or path not in (SENDER_GET if values is None else SENDER_POST):
@@ -588,6 +606,8 @@ class Probe:
             return 502, json.dumps({"error": f"the sender doesn't answer: {error}"}).encode(), "application/json"
 
     def settings(self, values):
+        if "volsync" in values and self.volsync:
+            self.volsync.address = volsync_address(values["volsync"])
         self.identity(values)
         with self.lock:
             if "announced" in values:
@@ -612,7 +632,7 @@ class Probe:
         elif path == "/api/control" and self.router:
             self.router.control(values.get("action"))
         elif path == "/api/inputs" and self.router and any(
-                type(values.get(k)) is bool for k in ("films", "silence", "keep", "replace", "evening", "upmix")) | ("bass" in values or "strength" in values):
+                type(values.get(k)) is bool for k in ("films", "silence", "keep", "replace", "evening", "upmix", "upmix_music")) | ("bass" in values or "strength" in values):
             with self.lock:
                 if "bass" in values:
                     if type(values["bass"]) not in (int, float) or not -12 <= values["bass"] <= 6:
@@ -622,7 +642,7 @@ class Probe:
                     if type(values["strength"]) is not int or not 10 <= values["strength"] <= 100:
                         raise ValueError("strength")
                     self.strength = values["strength"]
-                for k in ("films", "silence", "replace", "evening", "upmix"):
+                for k in ("films", "silence", "replace", "evening", "upmix", "upmix_music"):
                     if type(values.get(k)) is bool:
                         setattr(self, k, values[k])
                 if type(values.get("keep")) is bool and self.keep:
@@ -635,8 +655,10 @@ class Probe:
 
     def tell_ear(self):
         self.ear.set(replace=self.replace, evening=self.evening, bass=self.bass, strength=self.strength)
+        self.ear.upmix_music = self.upmix_music
         if (self.films, self.upmix) != (self.ear.on, self.ear.upmix):
             self.ear.switch(self.films, self.upmix)
+        self.ear.plays(self.ear.music)
 
     def now(self):
         """What plays, for other apps too, such as wiim-volsync."""
@@ -659,6 +681,7 @@ class Probe:
             return {
                 "name": self.name,
                 "model": self.model,
+                "volsync": self.volsync.address if self.volsync else "",
                 "version": VERSION,
                 "announced": self.announced,
                 "label": self.label,
@@ -876,6 +899,7 @@ def main():
         probe.add_log("probe", f"relaying to the sender {SENDER}")
         inputs.Spotify(probe.router).start()
         inputs.Caldera(probe.router).start()
+        probe.volsync.start()
         probe.forwarder.on_command = probe.router.control
         threading.Thread(target=probe.router.announce, daemon=True).start()
     listen(probe, RUN_DIR)

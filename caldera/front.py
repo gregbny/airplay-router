@@ -4,6 +4,7 @@ as it is, and so does the volume when no airplay-router asks for it."""
 
 import http.client
 import json
+import os
 import re
 import socket
 import threading
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PORT, INSIDE = 32500, 32510  # see port.c
+LEVEL = "/run/caldera/level"  # for port.c: what the other Calderas are told, three characters, or nothing
 EVENTS = "/:/eventsource/notifications/mesh"  # where the apps see the volumes
 HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "upgrade", "te", "trailer"}
 
@@ -20,8 +22,9 @@ class Volume:
     FIRST = 25  # when nobody has told another one: a last one could be old, and loud
     HOLD, LINKED = 10, 15  # s
 
-    def __init__(self, log, inside=INSIDE):
-        self.log, self.inside = log, inside
+    def __init__(self, log, inside=INSIDE, file=LEVEL):
+        self.log, self.inside, self.file = log, inside, file
+        self.written = None
         self.changed = threading.Condition()
         self.level = self.FIRST
         self.asked = -self.LINKED
@@ -40,7 +43,31 @@ class Volume:
             if level != self.level:
                 self.level = level
                 self.serial += 1
+                self.write()
                 self.changed.notify_all()
+
+    def write(self):
+        text = f"{self.level:3d}" if self.linked() else ""
+        if text != self.written:
+            self.written = text
+            try:
+                with open(self.file + ".new", "w") as file:
+                    file.write(text)
+                os.replace(self.file + ".new", self.file)
+            except OSError as error:
+                self.log(f"the other Calderas won't have the right volume: {error}")
+
+    def keep_telling(self):
+        """Caldera tells the others its volume when it is given one: so it is, again, once ours has changed."""
+        told = None
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self.linked() and self.level != told, 5)
+                self.write()
+                new, told = self.linked() and self.level != told, self.level if self.linked() else None
+            if new:
+                self.full()
+                time.sleep(0.2)
 
     def wait(self, known):
         """For the router: the volume, once it isn't that one, or after a while."""
@@ -48,6 +75,8 @@ class Volume:
             new, self.asked = not self.linked(), time.monotonic()
         if new:
             self.log("the volume is the speakers' one")
+            with self.changed:
+                self.write()
             self.full()
         with self.changed:
             self.changed.wait_for(lambda: self.level != known, self.HOLD)
@@ -57,7 +86,8 @@ class Volume:
     def full(self):
         try:
             call = http.client.HTTPConnection("127.0.0.1", self.inside, timeout=3)
-            call.request("GET", "/player/playback/setParameters?type=music&commandID=1&volume=100", headers={"X-Plex-Client-Identifier": "airplay-router-volume"})
+            path = f"setSinkVolume?sink={self.uuid}&volume=100" if self.uuid else "setParameters?type=music&commandID=1&volume=100"
+            call.request("GET", "/player/playback/" + path, headers={"X-Plex-Client-Identifier": "airplay-router-volume"})
             call.getresponse().read()
             call.close()
         except (OSError, http.client.HTTPException) as error:
@@ -352,8 +382,8 @@ class Server4(Server):
     server_bind = ThreadingHTTPServer.server_bind
 
 
-def start(log, port=PORT, inside=INSIDE):
-    volume = Volume(log, inside)
+def start(log, port=PORT, inside=INSIDE, file=LEVEL):
+    volume = Volume(log, inside, file)
     handler = type("Front", (Front,), {"volume": volume})
     try:
         server = Server(("", port), handler)
@@ -361,5 +391,6 @@ def start(log, port=PORT, inside=INSIDE):
         server = Server4(("", port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=volume.follow, daemon=True).start()
+    threading.Thread(target=volume.keep_telling, daemon=True).start()
     volume.server = server
     return volume

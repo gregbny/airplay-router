@@ -25,6 +25,7 @@
       <label><input type="checkbox" id="listen"><span><span data-t="listen"></span><small class="soft" id="filmsHelp"></small></span></label>
       <label><input type="checkbox" id="replace"><span><span data-t="replace"></span><small class="soft" id="parts" style="white-space:pre-line"></small></span></label>
       <label><input type="checkbox" id="upmix"><span><span data-t="upmix"></span><small class="soft" data-t="upmixHelp"></small></span></label>
+      <label><input type="checkbox" id="upmix_music"><span data-t="upmixMusic"></span></label>
       <label class="band"><span data-t="strength"></span><input type="range" id="strength" min="10" max="100" step="5"><output id="strengthValue"></output></label>
       <label><input type="checkbox" id="evening"><span data-t="evening"></span></label>
       <label class="band"><span data-t="bass"></span><input type="range" id="bass" min="-12" max="6" step="1"><output id="bassValue"></output></label>
@@ -39,6 +40,7 @@
       <label class="field"><span data-t="icon"></span><select id="model"></select><small class="soft" data-t="iconHelp"></small></label>
       <label><input type="checkbox" id="silence"><span><span data-t="silence"></span><small class="soft" data-t="silenceHelp"></small></span></label>
       <label><input type="checkbox" id="keep"><span><span data-t="keep"></span><small class="soft" data-t="keepHelp"></small></span></label>
+      <label class="field"><span data-t="volsync"></span><input type="text" id="volsync" maxlength="86" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.10"><small class="soft" data-t="volsyncHelp"></small></label>
       <h2 style="margin:14px 0 4px" data-t="sources"></h2>
       <div id="spotify"></div><div id="caldera"></div>
       <p class="soft" data-t="sourcesHelp"></p>
@@ -74,7 +76,8 @@ const T = {
     films:"5.1 films", listen:"Recognise the film", noPlex:"Set the Plex address in the container's settings first.",
     filmsHelp:"The router looks for the sound it receives in the file on Plex, and writes the result down. This alone changes nothing you hear.",
     replace:"Play the film's 5.1 instead of the stereo",
-    upmix:"Make a 5.1 out of the stereo (trial)", upmixHelp:"For what isn't a film found in Plex, music included: the voices to the centre, the ambience behind. A guess.",
+    upmix:"Make a 5.1 out of the stereo (trial)", upmixHelp:"For the videos that aren't a film found in Plex: the voices to the centre, the ambience behind. A guess.", upmixMusic:"For music too",
+    volsync:"Address of wiim-volsync", volsyncHelp:"If you use it: a volume changed there is then also shown by Caldera and Spotify. Empty otherwise.",
     strength:"Strength",
     evening:"Evening: less bass, loud scenes held back", bass:"Bass",
     filmStates:{ idle:"", nothing:"Plex says that no film is playing.", searching:"Looking for the place in the film…", recognised:"Film recognised.", trouble:"Plex doesn't answer as expected, see the log." },
@@ -101,7 +104,8 @@ const T = {
     films:"Films en 5.1", listen:"Reconnaître le film", noPlex:"Renseigne d'abord l'adresse de Plex dans les réglages du conteneur.",
     filmsHelp:"Le routeur cherche le son reçu dans le fichier sur Plex et note le résultat. Cette option seule ne change rien à ce que tu entends.",
     replace:"Jouer le 5.1 du film à la place de la stéréo",
-    upmix:"Fabriquer un 5.1 avec la stéréo (essai)", upmixHelp:"Pour tout ce qui n'est pas un film trouvé dans Plex, musique comprise : les voix au centre, l'ambiance derrière. C'est une estimation.",
+    upmix:"Fabriquer un 5.1 avec la stéréo (essai)", upmixHelp:"Pour les vidéos qui ne sont pas un film trouvé dans Plex : les voix au centre, l'ambiance derrière. C'est une estimation.", upmixMusic:"Pour la musique aussi",
+    volsync:"Adresse de wiim-volsync", volsyncHelp:"Si tu l'utilises : un volume changé là-bas s'affiche alors aussi dans Caldera et Spotify. Vide sinon.",
     strength:"Force",
     evening:"Soirée : moins de graves, scènes fortes retenues", bass:"Graves",
     filmStates:{ idle:"", nothing:"D'après Plex, aucun film n'est en lecture.", searching:"Je cherche l'endroit du film…", recognised:"Film reconnu.", trouble:"Plex ne répond pas comme prévu, voir le journal." },
@@ -138,7 +142,7 @@ document.querySelectorAll("#controls button").forEach(b => b.onclick = () => pos
 $("silence").onchange = () => post("/api/inputs", { silence:$("silence").checked });
 $("keep").onchange = () => post("/api/inputs", { keep:$("keep").checked });
 $("listen").onchange = () => post("/api/inputs", { films:$("listen").checked });
-for (const k of ["replace", "evening", "upmix"]) $(k).onchange = () => post("/api/inputs", { [k]:$(k).checked });
+for (const k of ["replace", "evening", "upmix", "upmix_music"]) $(k).onchange = () => post("/api/inputs", { [k]:$(k).checked });
 const showBass = () => $("bassValue").textContent = `${$("bass").value > 0 ? "+" : ""}${$("bass").value} dB`;
 const showStrength = () => $("strengthValue").textContent = `${$("strength").value} %`;
 $("strength").oninput = showStrength;
@@ -146,6 +150,7 @@ $("strength").onchange = () => { post("/api/inputs", { strength:Number($("streng
 $("bass").oninput = showBass;
 $("bass").onchange = () => { post("/api/inputs", { bass:Number($("bass").value) }); $("bass").blur(); };
 $("called").onchange = () => { post("/api/settings", { name:$("called").value }); $("called").blur(); };
+$("volsync").onchange = () => { post("/api/settings", { volsync:$("volsync").value }); $("volsync").blur(); };
 $("model").onchange = () => { post("/api/settings", { model:$("model").value }); $("model").blur(); };
 $("clear").onclick = () => confirm(t.confirm) && post("/api/clear", {});
 
@@ -167,9 +172,9 @@ function line(s) {
 }
 function showFilms(f) {
   $("listen").checked = f.on; $("listen").disabled = !f.plex;
-  for (const k of ["replace", "evening", "upmix"]) $(k).checked = f[k];
+  for (const k of ["replace", "evening", "upmix", "upmix_music"]) $(k).checked = f[k];
   $("replace").disabled = !f.on; $("evening").disabled = $("bass").disabled = !f.on && !f.upmix;
-  $("strength").disabled = !f.upmix;
+  $("strength").disabled = $("upmix_music").disabled = !f.upmix;
   if (document.activeElement !== $("strength")) { $("strength").value = f.strength; showStrength(); }
   if (document.activeElement !== $("bass")) { $("bass").value = f.bass; showBass(); }
   $("filmsHelp").textContent = f.plex ? t.filmsHelp : t.noPlex;
@@ -217,6 +222,7 @@ function showRelay(s) {
   $("caldera").textContent = s.caldera ? t.calderaOn : t.calderaOff;
   $("calibration").href = `${sender}/calibration`; $("sub").href = `${sender}/sub`;
   if (document.activeElement !== $("called")) $("called").value = s.name;
+  if (document.activeElement !== $("volsync")) $("volsync").value = s.volsync;
   if (document.activeElement !== $("model")) $("model").value = s.model;
 }
 // What the sender says, through us

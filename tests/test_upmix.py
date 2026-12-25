@@ -128,6 +128,20 @@ class ListenerTest(unittest.TestCase):
         one.switch(True, True)
         self.assertEqual({k: one.state()[k] for k in ("on", "upmix", "films")}, {"on": True, "upmix": True, "films": []})
 
+    def test_music_stays_as_it_is(self):
+        one = ear.Ear("", "", lambda *line: None)
+        one.switch(False, True)
+        self.assertTrue(one.settings["upmix"])
+        one.plays(True)
+        one.hear(0, b"sound")
+        self.assertEqual((one.settings["upmix"], len(one.queue), one.state()["upmix"]), (False, 0, True))
+        one.plays(False)
+        one.hear(0, b"sound")
+        self.assertEqual((one.settings["upmix"], len(one.queue)), (True, 1))
+        one.upmix_music = True
+        one.plays(True)
+        self.assertTrue(one.settings["upmix"])
+
     def test_after_a_jump_nothing_covers_what_was_before(self):
         played = []
         one = listener.Listener(None, lambda **values: None, lambda start, audio: played.append(start))

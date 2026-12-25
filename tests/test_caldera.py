@@ -97,7 +97,9 @@ class CalderaTest(unittest.TestCase):
         self.inside.orders, self.inside.volume, self.inside.serial, self.inside.up = [], 100, 0, True
         threading.Thread(target=self.inside.serve_forever, daemon=True).start()
         self.log = []
-        self.volume = front.start(self.log.append, 0, self.inside.server_port)
+        self.level = str(Path(tempfile.mkdtemp()) / "level")
+        Path(self.level).write_text("")
+        self.volume = front.start(self.log.append, 0, self.inside.server_port, self.level)
         self.port = self.volume.server.server_port
         until(lambda: self.volume.uuid)
         handler = type("Artwork", (run.Artwork,), {"volume": self.volume})
@@ -145,6 +147,22 @@ class CalderaTest(unittest.TestCase):
             while more := chat.recv(100):
                 heard += more
         self.assertTrue(heard.startswith(b"HTTP/1.1 101") and heard.endswith(b"HELLO"), heard)
+
+    def test_the_other_calderas_are_told(self):
+        """Through port.c, each time Caldera is given its volume: once the right one is in the file."""
+        router, told, caldera = self.router(31)
+        until(lambda: Path(self.level).read_text() == " 31")
+        for level, change in ((8, lambda: caldera.set_volume(8)), (100, lambda: self.ask(f"/player/playback/setSinkVolume?sink={OURS}&volume=100"))):
+            router.forwarder.volume = 90
+            time.sleep(0.4)
+            self.inside.orders.clear()
+            change()
+            until(lambda: Path(self.level).read_text() == f"{level:3d}")
+            until(lambda: f"/player/playback/setSinkVolume?sink={OURS}&volume=100" in self.inside.orders)
+        with self.volume.changed:  # no router any more
+            self.volume.asked = -1000
+            self.volume.write()
+        self.assertEqual(Path(self.level).read_text(), "")
 
     def test_one_volume(self):
         router, told, caldera = self.router(31)

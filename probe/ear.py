@@ -25,7 +25,9 @@ class Ear:
     def __init__(self, address, token, log):
         self.address, self.token, self.log = address, token, log
         self.on = False  # for the films, or
-        self.upmix = False  # to make a 5.1 of any sound
+        self.upmix = False  # to make a 5.1 of any sound,
+        self.upmix_music = False  # music included,
+        self.music = False  # which it is now
         self.queue = deque(maxlen=QUEUE)  # when full, the oldest go
         self.ready = threading.Condition()
         self.process = None
@@ -41,7 +43,7 @@ class Ear:
 
     def switch(self, on, upmix=False):
         self.on, self.upmix = on and bool(self.address), upmix
-        self.set(find=self.on, upmix=upmix)
+        self.set(find=self.on, upmix=self.guesses())
         if not self.on:
             self.status = "idle"
         if not self.on and not upmix:
@@ -49,12 +51,21 @@ class Ear:
             if self.process:
                 self.process.kill()
 
+    def guesses(self):
+        return self.upmix and (self.upmix_music or not self.music)
+
+    def plays(self, music):
+        """Told often: whether it is music, or the sound of a video."""
+        self.music = music
+        if self.guesses() != self.settings["upmix"]:
+            self.set(upmix=self.guesses())
+
     def set(self, **settings):
         self.settings = {**self.settings, **settings}
         self.new_settings = True
 
     def hear(self, start, audio):
-        if self.on or self.upmix:
+        if self.on or self.guesses():
             self.queue.append((start, audio))
             if self.ready.acquire(blocking=False):
                 self.ready.notify()
@@ -116,7 +127,7 @@ class Ear:
             while len(head := stream.read(relay.RECORD.size)) == relay.RECORD.size:
                 _, length, start = relay.RECORD.unpack(head)
                 sound = stream.read(length)
-                if (self.on and self.settings["replace"] or self.upmix) and self.settings["mixes"] and len(sound) == length:
+                if (self.on and self.settings["replace"] or self.guesses()) and self.settings["mixes"] and len(sound) == length:
                     self.play(start, sound)
 
     def take(self, said, run):
@@ -128,11 +139,11 @@ class Ear:
             self.films = [f for f in self.films if f["id"] != film["id"]][-MAX_FILMS + 1 :] + [film]
 
     def state(self):
-        return {"plex": bool(self.address), "on": self.on, "status": self.status, "films": self.films, **self.settings}
+        return {"plex": bool(self.address), "on": self.on, "status": self.status, "films": self.films, **self.settings, "upmix": self.upmix, "upmix_music": self.upmix_music}
 
     def lines(self):
         """For the report."""
-        lines = ["", "--- films recognised ---", f"on={self.on} plex={bool(self.address)} status={self.status} {self.settings}"]
+        lines = ["", "--- films recognised ---", f"on={self.on} plex={bool(self.address)} status={self.status} music={self.music} {self.settings}"]
         for f in self.films:
             lines.append(f"film {f['id']} [{f['app']}] tracks={json.dumps(f['tracks'])}")
             lines.append("   " + " ".join(f"{k}={f[k]}" for k in ("track", "heard", "matched", "in_time", "first", "found", "lost", "slips",

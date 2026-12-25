@@ -71,6 +71,9 @@ jobs:
           cache-to: type=gha,mode=max,scope=spotify
       - run: tests/inputs.sh airplay-router:test airplay-router:caldera airplay-router:spotify
         timeout-minutes: 12
+      # Two Calderas that tell each other their volumes
+      - run: tests/calderas.sh airplay-router:test airplay-router:caldera
+        timeout-minutes: 6
 
   films:
     runs-on: ubuntu-latest

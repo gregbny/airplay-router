@@ -325,6 +325,11 @@ class Forwarder:
         self.volume = volume
         self.send(control_record(volume=volume))
 
+    def adopt(self, volume):
+        """The speakers have it already."""
+        self.volume = volume
+        self.send(control_record(adopted=volume))
+
     def connected(self, begin=False):
         """A sender is there: its stream comes a second or two later, the speakers can get ready.
         `begin`: even if the volume isn't known."""

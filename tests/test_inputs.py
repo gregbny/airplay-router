@@ -489,6 +489,60 @@ class InputsTest(unittest.TestCase):
                 break
         self.assertEqual(base64.b64decode(told[0]["artwork"])[:2], b"\xff\xd8")
 
+    def test_a_cover_that_comes_late(self):
+        self.router.airplay("session")
+        self.router.airplay_source.track = {"title": "A", "artwork": (self.folder / "late").as_uri()}
+        self.router.offer("airplay", SOUND)
+        self.router.now()
+        self.router.told = self.router.began = None
+        self.router.missing = 0
+        told = lambda: [c["now"]["artwork"] for c in self.forwarder.controls() if "now" in c]
+        self.router.announce_new()
+        self.router.announce_new()
+        self.assertEqual(len(told()), 1)  # a plain one meanwhile
+        (self.folder / "late").write_bytes(base64.b64decode(told()[0]) + b"\0")
+        self.router.next_try = 0
+        self.router.announce_new()
+        self.router.announce_new()
+        self.assertEqual(len(told()), 2)
+        self.assertNotEqual(*told())
+
+    def test_music_or_a_video(self):
+        source = self.router.airplay_source
+        self.assertFalse(self.router.music())
+        source.event("now", {"kMRMediaRemoteNowPlayingInfoTitle": "A video", "kMRMediaRemoteNowPlayingInfoArtist": "A channel"})
+        self.assertFalse(self.router.music())
+        source.event("now", {"kMRMediaRemoteNowPlayingInfoTitle": "A song", "kMRMediaRemoteNowPlayingInfoAlbum": "An album"})
+        self.assertTrue(self.router.music())
+        source.event("session")
+        self.assertFalse(self.router.music())
+        Source(self.router)
+        self.router.offer("music", SOUND)
+        self.assertTrue(self.router.music())
+
+    def test_the_volume_set_with_wiim_volsync(self):
+        music, told = Source(self.router), []
+        music.set_volume = told.append
+        self.router.offer("music", SOUND)
+        self.forwarder.set_percent(30)
+        follows = [True]
+        volsync = inputs.Volsync(self.router, lambda *line: None, lambda name: name == "Cuisine" and follows[0])
+
+        def look(volume, now, **more):
+            volsync.look({"homepod_name": "Cuisine", "homepod_connected": True, "homepod_volume": volume, **more}, now)
+            return self.forwarder.volume
+
+        self.assertEqual([look(30.0, 0), look(33.0, 10), look(36.0, 11), look(36.0, 12), look(36.0, 12.6)], [30, 30, 30, 30, 36])
+        self.assertEqual((self.forwarder.controls()[-1], told), ({"adopted": 36}, [36]))
+        self.forwarder.set_percent(50)  # Caldera's slider: the HomePod is late
+        self.assertEqual([look(36.0, 20), look(36.0, 22), look(50.0, 23), look(50.0, 40)], [50] * 4)
+        self.assertEqual([look(51.0, 50), look(51.0, 60)], [50, 50])  # nothing but rounding
+        follows[0] = False
+        self.assertEqual([look(20.0, 70), look(20.0, 80), look(None, 90), look(20.0, 100, homepod_connected=False)], [50] * 4)
+        follows[0] = True
+        self.router.heard = -self.router.QUIET_NS  # it isn't our sound
+        self.assertEqual([look(20.0, 110), look(20.0, 120)], [50, 50])
+
     def test_buttons_reach_the_phone(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as remote:
             remote.bind(str(self.folder / "remote.sock"))
