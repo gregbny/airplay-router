@@ -98,7 +98,7 @@ print(subprocess.run("docker stats --no-stream probe; docker exec probe ps -o pi
 assert film["track"] == 1 and film["lost"] == 0 and film["error"] < 0.05, film
 assert film["matched"] >= film["heard"] - 12 and film["in_time"] >= 0.9 * film["matched"], film
 assert "secret-token" not in report
-ask(PROBE + "/api/inputs", "POST", {"films": False, "upmix": True})  # the same sound, without its film: a guess
+ask(PROBE + "/api/inputs", "POST", {"films": False, "upmix": True, "upmix_music": True})  # the same sound, without its film: a guess. This player always gives an album
 time.sleep(6)
 before = ask(SENDER + "/api/state")["film"]
 record("guess", 6)

@@ -21,10 +21,12 @@ HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "upgra
 class Volume:
     FIRST = 25  # when nobody has told another one: a last one could be old, and loud
     HOLD, LINKED = 10, 15  # s
+    AGAIN = 1, 4, 10  # s after another Caldera has come: it isn't ready for it at once
 
     def __init__(self, log, inside=INSIDE, file=LEVEL):
         self.log, self.inside, self.file = log, inside, file
         self.written = None
+        self.others, self.again = set(), []  # the other Calderas, and when to tell them once more
         self.changed = threading.Condition()
         self.level = self.FIRST
         self.asked = -self.LINKED
@@ -58,13 +60,17 @@ class Volume:
                 self.log(f"the other Calderas won't have the right volume: {error}")
 
     def keep_telling(self):
-        """Caldera tells the others its volume when it is given one: so it is, again, once ours has changed."""
+        """Caldera tells the others its volume when it is given one: so it is, again, once ours has changed, and when
+        another one comes, which believes 100 until then."""
         told = None
+        due = lambda: self.again and time.monotonic() >= self.again[0]
         while True:
             with self.changed:
-                self.changed.wait_for(lambda: self.linked() and self.level != told, 5)
+                self.changed.wait_for(lambda: self.linked() and self.level != told or due(), 0.5 if self.again else 5)
                 self.write()
-                new, told = self.linked() and self.level != told, self.level if self.linked() else None
+                new, told = self.linked() and (self.level != told or bool(due())), self.level if self.linked() else None
+                if due():
+                    self.again.pop(0)
             if new:
                 self.full()
                 time.sleep(0.2)
@@ -133,7 +139,13 @@ class Volume:
     def received(self, name, data):
         own = None
         try:
-            for entry in json.loads(data) if name in ("players", "routes") else ():
+            entries = json.loads(data) if name in ("players", "routes") else ()
+            if name == "players":
+                others = {(p.get("uuid"), p.get("address"), p.get("alive")) for p in entries if p.get("playerIdentifier") != self.identifier}
+                if others - self.others:
+                    self.again = [time.monotonic() + wait for wait in self.AGAIN]
+                self.others = others
+            for entry in entries:
                 if name == "players" and entry.get("playerIdentifier") == self.identifier:
                     self.uuid = entry.get("uuid")
                 elif name == "routes" and self.uuid and entry.get("playerUuid") == self.uuid:

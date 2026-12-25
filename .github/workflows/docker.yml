@@ -71,6 +71,25 @@ jobs:
           cache-to: type=gha,mode=max,scope=spotify
       - run: tests/inputs.sh airplay-router:test airplay-router:caldera airplay-router:spotify
         timeout-minutes: 12
+
+  calderas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: airplay-router:test
+          cache-from: type=gha
+      - uses: docker/build-push-action@v6
+        with:
+          context: caldera
+          load: true
+          tags: airplay-router:caldera
+          cache-from: type=gha,scope=caldera
+          cache-to: type=gha,mode=max,scope=caldera
       # Two Calderas that tell each other their volumes
       - run: tests/calderas.sh airplay-router:test airplay-router:caldera
         timeout-minutes: 6
@@ -108,7 +127,7 @@ jobs:
         timeout-minutes: 3
 
   publish:
-    needs: [airplay, inputs, films, pause]
+    needs: [airplay, inputs, films, pause, calderas]
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     steps:

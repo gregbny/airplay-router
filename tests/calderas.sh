@@ -33,15 +33,21 @@ def seen(who):
                   "routes": next((r.get("volume") for r in last.get("routes", []) if r.get("playerUuid") == uuid), None)}
 
 def expect(volume, what):
-    for _ in range(12):
+    for _ in range(6):
         both = {who: seen(who)[1] for who in ("maison", "other")}
         if all(v == volume for one in both.values() for v in one.values()):
             return print(f"{what}: {volume} everywhere")
         time.sleep(0.5)
     print(f"{what}: {volume} expected, {both}")
+    wrong.append(what)
+
+def finish():
+    if not wrong:
+        return
     print(subprocess.run("docker logs c-maison 2>&1 | tail -40; docker logs c-router 2>&1 | tail -15", shell=True, capture_output=True, text=True).stdout)
     sys.exit(1)
 
+wrong = []
 end = time.monotonic() + 90
 while not (uuid := seen("other")[0]):
     if time.monotonic() > end:
@@ -56,5 +62,9 @@ get("maison", "32501/volume?set=8")
 expect(8, "set by the speakers")
 time.sleep(8)
 expect(8, "a while later")
+subprocess.run(["docker", "restart", "c-other"], check=True, stdout=subprocess.DEVNULL)
+time.sleep(5)
+expect(8, "for one that comes back")
+finish()
 PYTHON
 python3 /tmp/calderas.py

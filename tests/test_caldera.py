@@ -159,6 +159,12 @@ class CalderaTest(unittest.TestCase):
             change()
             until(lambda: Path(self.level).read_text() == f"{level:3d}")
             until(lambda: f"/player/playback/setSinkVolume?sink={OURS}&volume=100" in self.inside.orders)
+        self.inside.orders.clear()
+        self.volume.AGAIN = (0.1,)
+        time.sleep(0.6)
+        self.volume.again, self.volume.others = [], set()  # as if the other one came now
+        self.inside.serial += 1
+        until(lambda: f"/player/playback/setSinkVolume?sink={OURS}&volume=100" in self.inside.orders)
         with self.volume.changed:  # no router any more
             self.volume.asked = -1000
             self.volume.write()
