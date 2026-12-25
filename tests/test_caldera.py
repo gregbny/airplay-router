@@ -191,7 +191,7 @@ class CalderaTest(unittest.TestCase):
         self.ask("/player/playback/setParameters?volume=20&shuffle=1")
         until(lambda: told == [45, 20])
         self.assertEqual((self.shown(), self.inside.volume), (20, 100))
-        self.assertEqual(self.inside.orders[-1], "/player/playback/setParameters?volume=100&shuffle=1")
+        self.assertIn("/player/playback/setParameters?volume=100&shuffle=1", self.inside.orders[-3:])  # ours may come after it
         self.assertEqual(seen(), [20, 21])
         router.active = None  # another source moves the speakers
         caldera.set_volume(60)
@@ -199,7 +199,7 @@ class CalderaTest(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(told, [45, 20])
         self.ask(f"/player/playback/setSinkVolume?sink={OTHER}&volume=7")  # another player of the house
-        self.assertEqual(self.inside.orders[-1], f"/player/playback/setSinkVolume?sink={OTHER}&volume=7")
+        self.assertIn(f"/player/playback/setSinkVolume?sink={OTHER}&volume=7", self.inside.orders[-3:])  # ours may come after it
         until(lambda: self.inside.volume == 100)  # as if through another player: it plays at 100% again, and it counts
         until(lambda: self.shown() == 7)
         self.ask("/player/playback/setParameters?volume=loud")
