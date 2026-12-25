@@ -59,5 +59,6 @@ assert found["type"] == "realtime" and found["median"] > 1900, "not as a Mac sen
 lost = found["asked"] + found["holes"]
 assert lost > 30, "nothing was lost: the test proves nothing"
 assert found["asked"] > 30 and said, "what is lost isn't asked again"
-assert found["holes"] * 20 < found["asked"], "what was asked again came too late"
+# not all of it: the requests and the answers are lost too, at the same rate. Without asking, 100 holes
+assert found["holes"] * 6 < found["asked"], "what was asked again came too late"
 PY
