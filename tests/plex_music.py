@@ -13,7 +13,7 @@ import threading
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 SECONDS, MACHINE = 120, "0123456789abcdef0123456789abcdef01234567"
 RATES = {1: 44100, 2: 48000}  # the second isn't the router's: it must be converted
@@ -51,6 +51,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith("/devices/"):  # where it says the phones can reach it
+            sent = unquote(self.path) + unquote(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+            print("plex.tv was told:", re.findall(r"https?://[0-9.]+:\d+", sent), flush=True)
         content, status, more = "application/json", 200, {}
         if found := re.match(r"/library/parts/(\d+)/", path):
             body, content = open(f"/tmp/{found[1]}.flac", "rb").read(), "audio/flac"

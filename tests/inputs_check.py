@@ -173,6 +173,7 @@ import json, sys, urllib.request as u
 stream = u.urlopen('http://127.0.0.1:32500/:/eventsource/notifications/mesh', timeout=5)
 own = json.loads(next(l for l in stream if l.startswith(b'data:'))[5:])[0]
 routes = json.loads(next(l for l in stream if l.startswith(b'data:'))[5:])
+assert own['companionPort'] == 32500, own
 print(json.dumps([own['uuid'], own['volume'], [r['volume'] for r in routes if r['playerUuid'] == own['uuid']]]))
 """
 
@@ -200,7 +201,9 @@ for order, values in (("setSinkVolume", {"sink": uuid, "volume": 38}), ("setPara
 discovered = docker("caldera", "python3", "-c", "import socket as s; c = s.socket(s.AF_INET, s.SOCK_DGRAM); c.settimeout(4); "
                     "c.sendto(b'M-SEARCH * HTTP/1.1\\r\\n\\r\\n', ('127.0.0.1', 32412)); print(c.recv(2000).decode())")
 print(discovered, flush=True)
-assert "Port: 32500" in discovered, "the phone wouldn't find it"
+told = [line for line in logs("caldera").splitlines() if "plex.tv was told" in line]
+print(told, flush=True)
+assert "Port: 32500" in discovered and ":32500'" in told[-1] and "32510" not in "".join(told) + discovered, "the phone wouldn't find it"
 
 print("Its pause, longer than it keeps its output open", flush=True)
 listening = Listening(9)
