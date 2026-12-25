@@ -58,6 +58,12 @@ class Listening:
         return found
 
 
+def between(found):
+    """Waits for the silence after a burst: the rest of one that a pause cuts would be taken for another one."""
+    last = max(one["onsets"][-1] for one in found.values())
+    time.sleep((400 - (time.monotonic() * 1000 - last)) % 3000 / 1000)
+
+
 def steady(found, apart=3000):
     for name, one in found.items():
         gaps = [b - a for a, b in zip(one["onsets"], one["onsets"][1:])]
@@ -66,6 +72,7 @@ def steady(found, apart=3000):
     errors = [min(abs(x - y) for y in b) for x in a if b[0] - 100 < x < b[-1] + 100]
     print("  speakers apart by, in ms:", [round(e, 2) for e in errors], flush=True)
     assert errors and max(errors) < 5, "the speakers are not in sync"
+    return found
 
 
 # The real Soloist: installed, then given a key, it waits for a phone
@@ -207,7 +214,7 @@ assert "Port: 32500" in discovered and ":32500'" in told[-1] and "32510" not in 
 
 print("Its pause, longer than it keeps its output open", flush=True)
 listening = Listening(9)
-time.sleep(1)
+between(heard)
 paused = time.monotonic() * 1000
 ask(PROBE + "/api/control", {"action": "pause"})
 found = listening.heard()
@@ -218,9 +225,10 @@ assert ask(PROBE + "/api/now")["state"] == "paused"
 # Caldera forgets the 250 ms it had ready: the router makes it go back, and leaves out what comes twice
 listening = Listening(14)
 ask(PROBE + "/api/control", {"action": "play"})
-steady(listening.heard())
+heard = steady(listening.heard())
 
 print("A pause from the phone, known later", flush=True)
+between(heard)
 player("playback/pause")
 wait("the pause is known", lambda: ask(PROBE + "/api/now")["state"] == "paused")
 time.sleep(2)
@@ -241,7 +249,7 @@ print("The next track, at another rate", flush=True)
 ask(PROBE + "/api/control", {"action": "next"})
 wait("next track", lambda: ask(PROBE + "/api/now")["title"] == "Song 2")
 time.sleep(3)
-steady(Listening(12).heard())
+between(steady(Listening(12).heard()))
 ask(PROBE + "/api/control", {"action": "pause"})
 time.sleep(3)
 listening = Listening(12)
