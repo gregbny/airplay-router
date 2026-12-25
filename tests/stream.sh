@@ -190,9 +190,10 @@ def compare(what, seconds, offsets=(0, 0)):
     assert direct["onsets"], "the source is silent"
     print("  direct bursts in s:", [round((o - direct["onsets"][0]) / 1000, 3) for o in direct["onsets"]])
     print(f"{what}: blocks direct={direct['blocks']}, clocks apart by {direct['ppm']} ppm", flush=True)
-    # "Direct" may connect after the first burst: that one, 3 s before its first, can't be compared
+    # "Direct" may connect after the first burst: that one, 3 s before its first, can't be compared. Nor the one after
+    # its last, which a speaker that plays earlier may already have at the end of the recording
     results = [[round(r - o - min(direct["onsets"], key=lambda d: abs(d - r)), 2) for r in one["onsets"]
-                if r > direct["onsets"][0] - 1500] for one, o in zip(relayed, offsets)]
+                if direct["onsets"][0] - 1500 < r - o < direct["onsets"][-1] + 1500] for one, o in zip(relayed, offsets)]
     for name, one, errors in zip(names[1:], relayed, results):
         print(f"  {name}: blocks={one['blocks']}, relay error in ms: {errors}", flush=True)
     for name, errors in zip(names[1:], results):
