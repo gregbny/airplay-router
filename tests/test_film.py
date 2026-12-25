@@ -254,6 +254,15 @@ class PlaceTest(unittest.TestCase):
         self.send()
         self.assertEqual(self.receiver.film_frames, 0)
         self.assertGreater(self.receiver.film_late, 0)
+        said = []
+        self.receiver.log = lambda *line: said.append(line)
+        self.receiver.tell_missed()
+        self.assertEqual(said, [])  # not yet: there may be more
+        self.receiver.film_missed = (self.receiver.film_missed[0] - 10, *self.receiver.film_missed[1:])
+        for _ in range(2):
+            self.receiver.tell_missed()
+        self.assertEqual(len(said), 1)
+        self.assertRegex(said[0][1], r"from \d\d:\d\d:\d\d, 100 ms of its sound came too late.*: -1\d\d ms before.*the stereo 8\d\d ms")
 
 
 if __name__ == "__main__":

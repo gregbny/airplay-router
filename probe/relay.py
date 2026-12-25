@@ -8,6 +8,7 @@ speakers play in step with the source.
 All times between the two are CLOCK_MONOTONIC in ns: both containers must run on the same machine.
 """
 
+import fcntl
 import json
 import os
 import select
@@ -461,6 +462,8 @@ class Receiver:
     BACK_SECONDS = 3  # an iPhone may connect again just before it closes its old connection
     STUCK_SECONDS = 2  # rest after OwnTone stopped reading, while it is restarted
     FILM_MARGIN = RATE // 50  # frames: how soon OwnTone looks for the film, to go back to the stereo without a click
+    LATE_SECONDS = 5  # late sound of a film within that time makes one line of the log
+    PIPE_BYTES = 1 << 18  # 1.5 s: OwnTone takes the audio 1 s before its play time, it comes sooner
     STOP_SECONDS = 8  # an app that jumps in a film closes its stream and opens a new one
 
     def __init__(self, pipe, buffer_ms, on_control, log, on_stuck=lambda: None):
@@ -492,6 +495,7 @@ class Receiver:
         self.pieces = deque(maxlen=40)
         self.film_frames = self.film_late = 0
         self.film_lead_ms = None
+        self.film_missed = None  # since the last line of the log: [when, its time, frames, the worst lead, that of the stereo then]
 
     def start(self):
         for path in (self.pipe, self.pipe + ".metadata"):
@@ -609,9 +613,24 @@ class Receiver:
                 self.film_lead_ms = (at - now) * 1000 // RATE
                 if at < now + self.FILM_MARGIN:
                     self.film_late += end - first
+                    self.missed(end - first)
                 else:
                     self.film_frames += end - first
                     self.ring.write(at, part)
+
+    def missed(self, frames):
+        """Needs the lock."""
+        when, clock, before, worst, stereo = self.film_missed or (time.monotonic(), time.strftime("%H:%M:%S"), 0, self.film_lead_ms, self.lead_ms)
+        if self.film_lead_ms < worst:
+            worst, stereo = self.film_lead_ms, self.lead_ms
+        self.film_missed = when, clock, before + frames, worst, stereo
+
+    def tell_missed(self):
+        """Needs the lock. If the stereo came in time, the recognition was slow; else the network or this machine."""
+        if self.film_missed and time.monotonic() - self.film_missed[0] > self.LATE_SECONDS:
+            (_, clock, frames, worst, stereo), self.film_missed = self.film_missed, None
+            self.log("relay", f"film: from {clock}, {frames * 1000 // RATE} ms of its sound came too late, the stereo was heard:"
+                              f" {worst} ms before OwnTone needed it at worst, the stereo {stereo} ms before its play time")
 
     def cut(self):
         """Until when what we wrote must not be heard, in OwnTone's time. None if it is silence."""
@@ -659,6 +678,10 @@ class Receiver:
                 self.fd = os.open(self.pipe, os.O_WRONLY | os.O_NONBLOCK)
             except OSError:
                 return  # OwnTone isn't ready
+            try:
+                fcntl.fcntl(self.fd, getattr(fcntl, "F_SETPIPE_SZ", 1031), self.PIPE_BYTES)
+            except OSError as error:  # 64 kB, 0.4 s: it works, but may block for a moment
+                self.log("relay", f"OwnTone's pipe stays small: {error}")
         record = RECORD.pack(AUDIO, len(audio), play_time - self.buffer_ns) + audio
         done, deadline = 0, time.monotonic() + 1
         while done < len(record):
@@ -684,6 +707,7 @@ class Receiver:
             time.sleep(0.05)
             with going_on(self.log, "relay"), self.lock:
                 self.fill()
+                self.tell_missed()
 
     def fill(self):
         """Needs the lock."""

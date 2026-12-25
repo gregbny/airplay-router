@@ -130,10 +130,18 @@ index eaa7c8f..d034bb4 100644
    bnum_dump("Random value of s:\n", s);
  #endif
 diff --git a/player.c b/player.c
-index c103822..7bbb2a9 100644
+index c103822..97e0400 100644
 --- a/player.c
 +++ b/player.c
-@@ -1490,6 +1490,24 @@ void clear_buffers_from(rtsp_conn_info *conn, seq_t from_here) {
+@@ -92,6 +92,7 @@
+ #include "common.h"
+ #include "mdns/mdns.h"
+ #include "player.h"
++#include "probe.h"
+ #include "rtp.h"
+ #include "rtsp.h"
+ #include "utilities/rtsp_message_utilities.h"
+@@ -1490,6 +1491,24 @@ void clear_buffers_from(rtsp_conn_info *conn, seq_t from_here) {
  #endif
  
  
@@ -158,7 +166,7 @@ index c103822..7bbb2a9 100644
  uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp, uint8_t *data,
                             size_t len, int mute, int32_t timestamp_gap, rtsp_conn_info *conn,
                             uint32_t packet_sequence) {
-@@ -1665,6 +1683,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
+@@ -1665,6 +1684,7 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
  #ifdef CONFIG_FFMPEG
          prepare_decoding_chain(conn, ALAC_44100_S16_2);
          abuf->avframe = block_to_avframe(conn, data_to_use, len);
@@ -166,6 +174,40 @@ index c103822..7bbb2a9 100644
          abuf->ssrc = ALAC_44100_S16_2;
          if (abuf->avframe) {
            input_packets_used = abuf->avframe->nb_samples;
+@@ -1779,9 +1799,10 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
+         (uint64_t)(config.resend_control_first_check_time * (uint64_t)1000000000);
+     uint64_t resend_repeat_interval =
+         (uint64_t)(config.resend_control_check_interval_time * (uint64_t)1000000000);
+-    uint64_t minimum_remaining_time = (uint64_t)((config.resend_control_last_check_time +
+-                                                  config.audio_backend_buffer_desired_length) *
+-                                                 (uint64_t)1000000000);
++    // airplay-router: conn->latency is already without the backend's buffer. Counted twice, a long one
++    // made it always too late: nothing that was lost was asked again
++    uint64_t minimum_remaining_time =
++        (uint64_t)(config.resend_control_last_check_time * (uint64_t)1000000000);
+     uint64_t latency_time = (uint64_t)(conn->latency * (uint64_t)1000000000);
+     latency_time = latency_time / (uint64_t)conn->input_rate;
+ 
+@@ -1864,6 +1885,8 @@ uint32_t player_put_packet(uint32_t ssrc, seq_t seqno, uint32_t actual_timestamp
+           rtp_request_resend(start_of_missing_frame_run, missing_frame_run_count, conn);
+           // debug_mutex_lock(&conn->ab_mutex, 20000, 1);
+           conn->resend_requests++;
++          probe_event("{\"ev\":\"resend\",\"conn\":%d,\"count\":%d}", conn->connection_number,
++                      missing_frame_run_count);
+         }
+         start_of_missing_frame_run = -1;
+         missing_frame_run_count = 0;
+@@ -2866,6 +2889,10 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
+     if (!curframe->ready) {
+       // debug(1, "Supplying a silent frame for frame %u", read);
+       conn->missing_packets++;
++#ifdef CONFIG_AIRPLAY_2
++      if (conn->airplay_type == ap_2 && conn->airplay_stream_type == realtime_stream)
++        probe_event("{\"ev\":\"hole\",\"conn\":%d}", conn->connection_number);
++#endif
+       curframe->timestamp = 0; // indicate a silent frame should be substituted
+     }
+     curframe->ready = 0;
 diff --git a/player.h b/player.h
 index dc1fedd..bd0e231 100644
 --- a/player.h

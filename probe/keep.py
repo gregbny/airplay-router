@@ -211,7 +211,7 @@ class Keep:
 
     @alone
     def forward(self, start, chunk):
-        """The sound for the speakers, as it goes to them 1.3 s before it is heard."""
+        """The sound for the speakers, as it goes to them app.RELAY_LEAD before it is heard."""
         sound = chunk.strip(b"\0")
         if self.heard and sound:
             self.listen(chunk)

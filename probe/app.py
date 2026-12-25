@@ -40,7 +40,9 @@ SENDER = os.environ.get("SENDER", "").strip()  # address of the sender's contain
 MODELS = {"speaker": "ShairportSync", "homepod": "AudioAccessory6,1", "homepod_mini": "AudioAccessory5,1", "airport": "AirPort10,115"}
 # The sender's pages and orders, for our page: one address is enough to set everything
 SENDER_GET, SENDER_POST = ("/api/state", "/report.txt"), ("/api/speaker", "/api/sound", "/api/profile")
-RELAY_LEAD = 1.3  # seconds: how long before its play time the audio goes to the sender
+# Seconds: how long before its play time the audio goes to the sender. A Mac or an iPhone sends it 2 s before: what is left
+# is the time to ask again for what the network lost, twice. The rest is for the sound of a film, see listener.py
+RELAY_LEAD = 1.5
 
 BUCKET_MS = 5  # width of the lead time histogram's buckets
 CRAZY_MS = 20_000  # beyond this the clocks are not in step yet: not a measurement
@@ -250,6 +252,8 @@ class Session:
         self.ignored = 0
         self.early = []  # leads too long to be measured: the player holds the audio back
         self.gaps = []  # seconds without a packet while playing
+        self.asked = self.holes = 0  # packets lost on the way: asked again, never come (8 ms of silence each)
+        self.burst = None  # of these, not in the log yet: [since, asked, holes]
         self.cut = False  # the connection ended while playing
         self.play_time = None  # start of play, on the probe's clock; None when paused
         self.packet_time = None  # last packet since then
@@ -310,6 +314,18 @@ class Session:
         bucket = int(lead // BUCKET_MS)
         self.histogram[bucket] = self.histogram.get(bucket, 0) + 1
 
+    def lost(self, asked, holes, now):
+        self.asked, self.holes = self.asked + asked, self.holes + holes
+        since, before, more = self.burst or (now, 0, 0)
+        self.burst = since, before + asked, more + holes
+
+    def losses(self, now):
+        """What to log about them: one line for those of 5 seconds."""
+        if not self.burst or now - self.burst[0] < 5:
+            return None
+        (_, asked, holes), self.burst = self.burst, None
+        return f"packets lost by the network in the last 5 s: asked again {asked}, missing in the sound {holes} ({holes * 8} ms)"
+
     def usable(self):
         """The lead the relay can count on once started: all but the latest 1 % of packets."""
         return percentile(self.histogram, 0.01)
@@ -344,6 +360,8 @@ class Session:
             "verdict": self.verdict(),
             "packets": self.packets,
             "ignored": self.ignored,
+            "asked": self.asked,
+            "holes": self.holes,
             "early": self.early[-20:],
             "gaps": self.gaps[-20:],
             "cut": self.cut,
@@ -487,9 +505,15 @@ class Probe:
             if (kind == "mrp" and event["type"] == 4 and event["state"] > 0  # some only tell the title
                     and self.current and self.current.connection == connection):
                 self.player_state(event["player"], event["state"])
+            if kind in ("resend", "hole"):
+                if self.current and self.current.connection == connection:
+                    self.current.lost(event.get("count", 0), int(kind == "hole"), self.clock())
+                return
             if kind == "packet":
                 if self.current and self.current.connection == connection:
                     now = self.clock()
+                    if losses := self.current.losses(now):
+                        self.add_log("probe", f"#{self.current.number}: {losses}")
                     if abs(event["lead"]) <= CRAZY_MS:
                         oddity = self.current.oddity(event["lead"], now, event.get("rtp"))
                         if oddity:
@@ -707,7 +731,7 @@ class Probe:
                     f" -> {s['verdict']}: usable={s['usable']} median={s['median']}"
                     f" min={s['minimum']} starts={s['starts']} ready={s.get('ready')} sender_latency={s['sender_latency']}"
                     f" early={s.get('early')} gaps={s.get('gaps')} cut={s.get('cut')}"
-                    f" packets={s['packets']} ignored={s['ignored']}"
+                    f" packets={s['packets']} ignored={s['ignored']} asked={s.get('asked')} holes={s.get('holes')}"
                 )
                 lines.append(f"   sender={json.dumps(s['sender'], ensure_ascii=False)}")
                 lines.append(f"   stream={json.dumps(s['stream'], ensure_ascii=False)}")
@@ -829,6 +853,7 @@ def write_receiver_config(name=NAME, model="speaker"):
         f"  audio_backend_buffer_desired_length_in_seconds = {lead};\n"
         f"  audio_decoded_buffer_desired_length_in_seconds = {decoded:.1f};\n}};\n"
         f'blockaudio = {{ name = "/run/probe/audio"; output_format = "S16_LE"; output_rate = {relay.RATE}; }};\n'
+        + (f"diagnostics = {{ drop_this_fraction_of_audio_packets = {float(drop)}; }};\n" if (drop := os.environ.get("PROBE_DROP")) else "")  # for the tests
     )
 
 

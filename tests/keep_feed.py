@@ -12,7 +12,7 @@ sys.path.insert(0, "/app")
 import relay
 
 S = 10 ** 9
-STEP, AHEAD, LEAD = relay.RATE // 4, 2 * S, 13 * S // 10
+STEP, AHEAD, LEAD = relay.RATE // 4, 2 * S, 15 * S // 10  # app.RELAY_LEAD
 
 
 def chunk(at):

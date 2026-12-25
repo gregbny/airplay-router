@@ -37,13 +37,13 @@ def stereo(track, start, seconds):
 
 
 def play(one, sound):
-    """At the pace of AirPlay, 1.3 s before the play time."""
+    """At the pace of AirPlay, 1.5 s before the play time."""
     slowest, first = 0, time.monotonic_ns()
     for i in range(0, len(sound) - CHUNK + 1, CHUNK):
         due = first + i // 4 * NS // 44100
         time.sleep(max(0, due - time.monotonic_ns()) / NS)
         before = time.monotonic()
-        one.hear(due + 1_300_000_000, sound[i : i + CHUNK])
+        one.hear(due + 1_500_000_000, sound[i : i + CHUNK])
         slowest = max(slowest, time.monotonic() - before)
     return slowest
 
@@ -71,7 +71,7 @@ slowest = max(slowest, play(one, sounds[1]))
 plex(offset=40, state="playing")  # the other language
 slowest = max(slowest, play(one, sounds[2]))
 time.sleep(1.5)  # a pause: the film goes on where it was
-back = time.monotonic_ns() + 1_300_000_000
+back = time.monotonic_ns() + 1_500_000_000
 slowest = max(slowest, play(one, sounds[3]))
 time.sleep(6)
 print("\n".join(one.lines()), f"\nhear() took at most {slowest * 1000:.2f} ms", flush=True)
@@ -84,7 +84,7 @@ leads = sorted(lead for _, lead, _ in played)
 print(f"5.1 for {sum(n for _, _, n in played) / 44100:.1f} s, {(again - back) / 1e9:.1f} s after the pause,"
       f" {leads[0] / 1e6:.0f} to {leads[-1] / 1e6:.0f} ms ahead, median {leads[len(leads) // 2] / 1e6:.0f}")
 assert sum(n for _, _, n in played) > 0.95 * 44100 * f["matched"] - 44100 and again - back < 600_000_000 and leads[len(leads) // 10] > 1_050_000_000
-assert slowest < 0.1  # once, when the program starts: the sound is 1.3 s ahead
+assert slowest < 0.1  # once, when the program starts: the sound is 1.5 s ahead
 assert refused.status == "trouble" and "Plex answers 401" in logs and not refused.films
 assert fake_plex.TOKEN not in "\n".join([*logs, *one.lines()])
 one.switch(False)

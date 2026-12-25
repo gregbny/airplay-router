@@ -30,7 +30,7 @@ import relay
 import resume
 
 AIRPLAY = "airplay"
-LEAD_NS = 1_300_000_000  # as app.RELAY_LEAD
+LEAD_NS = 1_300_000_000  # less than app.RELAY_LEAD: a file has no picture to wait for
 START_LEAD_NS = 2_500_000_000  # speakers that were released need this to connect: nobody waits for lips here
 NS = 1_000_000_000
 LIGHT_PICTURE = 300_000  # bytes

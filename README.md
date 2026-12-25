@@ -14,7 +14,7 @@ sender's own page has the same speakers, in case the router doesn't answer.
 
 Spotify Connect and Caldera (for Plex) can play through it too, see [Other sources](#other-sources-spotify-and-caldera).
 
-The relay is a first version. It works on any stream whose audio arrives more than 1.3 s before its
+The relay is a first version. It works on any stream whose audio arrives more than 1.5 s before its
 play time, which was the case of the iPhone and Mac streams measured so far. Known limits:
 
 - a start loses the first 2 to 6 seconds of the audio (a speaker that isn't a HomePod starts last), while the speakers connect and measure the
@@ -222,7 +222,7 @@ announces the chosen latency in the three places AirPlay has for it: `audioLaten
 Encryption keys are never logged.
 
 For the relay, Shairport Sync gives each block of audio with the time it must be heard
-(`blockaudio`). `probe/relay.py` sends them, 1.3 s early, to the other container, where a patched
+(`blockaudio`). `probe/relay.py` sends them, 1.5 s early, to the other container, where a patched
 [OwnTone](https://github.com/owntone/owntone-server) 29.4 plays them. The patch lets a pipe carry
 those times, which OwnTone then uses instead of its own clock: the delay of the relay cancels out. It
 also adds buffered audio (stream type 103), which OwnTone doesn't send. Such a speaker is told only

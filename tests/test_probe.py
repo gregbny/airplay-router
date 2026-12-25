@@ -149,6 +149,21 @@ class ProbeTest(unittest.TestCase):
         session = self.probe.state()["sessions"][-1]
         self.assertEqual((session["packets"], session["ignored"], session["minimum"]), (1, 2, 500))
 
+    def test_lost_packets_make_one_line_in_the_log(self):
+        self.stream([2000.0])
+        for event in ({"ev": "resend", "conn": 1, "count": 3}, {"ev": "hole", "conn": 1}, {"ev": "hole", "conn": 2}):
+            self.probe.event(event)
+        said = lambda: [line for line in self.probe.log if "lost by the network" in line]
+        self.probe.event({"ev": "packet", "conn": 1, "type": 96, "lead": 2000.0})
+        self.assertEqual(said(), [])
+        self.now += 5
+        self.probe.event({"ev": "packet", "conn": 1, "type": 96, "lead": 2000.0})
+        self.probe.event({"ev": "packet", "conn": 1, "type": 96, "lead": 2000.0})
+        session = self.probe.state()["sessions"][-1]
+        self.assertEqual((session["asked"], session["holes"]), (3, 1))
+        self.assertEqual(len(said()), 1)
+        self.assertIn("asked again 3, missing in the sound 1 (8 ms)", said()[0])
+
     def test_playback_state_of_a_realtime_stream(self):
         class Forwarder:
             calls = []

@@ -121,6 +121,8 @@ jobs:
           load: true
           tags: airplay-router:test
           cache-from: type=gha
+      - run: tests/losses.sh airplay-router:test
+        timeout-minutes: 3
       - run: tests/keep.sh airplay-router:test
         timeout-minutes: 8
       - run: tests/pauses.sh airplay-router:test 60
