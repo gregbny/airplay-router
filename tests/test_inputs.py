@@ -227,6 +227,27 @@ class InputsTest(unittest.TestCase):
         until(lambda: len(self.forwarder.audio()) == 2)
         self.assertEqual(len(self.forwarder.audio()[1][2]), 1000)
 
+    def test_caldera_comes_back_when_its_container_vanished(self):
+        """Its last connection was never closed: here it stays open. In a pause too, with all the sound it can keep."""
+        for paused in (False, True):
+            caldera = inputs.Caldera(self.router, 0)
+            caldera.player = lambda *_, **__: self.fail("asked")
+            caldera.watch = caldera.watch_volume = lambda: None
+            caldera.start()
+            gone = socket.create_connection(("127.0.0.1", caldera.port))
+            gone.sendall(SOUND)
+            until(lambda: caldera.sent)
+            if paused:
+                caldera.hold()
+                feeding = threading.Thread(target=lambda: gone.sendall(SOUND * 100), daemon=True)
+                feeding.start()
+                until(caldera.full, 15)
+            taken = []
+            caldera.feed = lambda audio, generation=None: taken.append(audio)
+            with gone, socket.create_connection(("127.0.0.1", caldera.port)) as back:
+                back.sendall(b"\7" * len(SOUND))
+                until(lambda: b"\7" * 1000 in b"".join(taken), 3)
+
     def test_spotify_says_what_it_plays(self):
         spotify = inputs.Spotify(self.router, 0)
         did = []

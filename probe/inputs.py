@@ -457,8 +457,8 @@ class Music(Playing):
         if waiting[0]:
             dropped += len(os.read(fd, waiting[0]))
         extra = -dropped % relay.FRAME
-        while extra:
-            extra -= len(os.read(fd, extra))
+        while extra and (data := os.read(fd, extra)):
+            extra -= len(data)
         return b""
 
     def order(self, action):
@@ -765,14 +765,17 @@ class Caldera(Remote):
         threading.Thread(target=self.watch, daemon=True).start()
         threading.Thread(target=self.watch_volume, daemon=True).start()
 
+    def accept(self, server):
+        relay.Turns(self.serve, self.skip).accept(server)
+
     def serve(self, connection, address):
         self.router.log("caldera", f"connected from {address}")
         self.address = address
         try:
             with connection:
                 self.read(connection.fileno())
-        except OSError as error:
-            self.router.log("caldera", f"connection lost: {error}")
+        except Exception as error:
+            self.router.log("caldera", f"connection lost: {error!r}")
         self.address = None
         self.go()
         self.end()

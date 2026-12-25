@@ -254,25 +254,29 @@ class GoingOnTest(unittest.TestCase):
         self.assertEqual((magic, json.loads(stream.read(length))), (relay.CONTROL, {"name": "Chez nous"}))
 
     def test_the_sender_takes_the_next_connection(self):
-        class Server:
-            left = 2
-
-            def accept(self):
-                if not self.left:
-                    raise SystemExit
-                self.left -= 1
-                return unittest.mock.MagicMock(), ("10.0.0.1", 1)
-
-        receiver = relay.Receiver("/nowhere", 1000, None, lambda *line: None)
-        served = []
+        """After an error nobody thought of, and when the last one was never closed: its container has vanished."""
+        receiver, served = relay.Receiver("/nowhere", 1000, None, lambda *line: None), []
 
         def serve(stream):
-            served.append(1)
-            raise RuntimeError
+            served.append(stream.read(1))
+            if served[-1] == b"1":
+                raise RuntimeError
+            stream.read(1)
 
         receiver.serve = serve
-        self.assertRaises(SystemExit, receiver.accept, Server())
-        self.assertEqual(len(served), 2)
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            threading.Thread(target=relay.Turns(receiver.accepted).accept, args=(server,), daemon=True).start()
+            opened = []
+            for name in (b"1", b"2", b"3"):
+                opened.append(socket.create_connection(server.getsockname()))
+                opened[-1].sendall(name)
+                deadline = time.monotonic() + 3
+                while served[-1:] != [name] and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(served[-1:], [name])
+            self.assertIsNotNone(receiver.connection)
+            for one in opened:
+                one.close()
 
 
 class HeardTest(unittest.TestCase):

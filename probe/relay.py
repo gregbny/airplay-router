@@ -414,6 +414,35 @@ class Forwarder:
         self.retry = time.monotonic() + 2
 
 
+class Turns:
+    """One connection at a time. A container that is replaced may vanish without closing its own: when it comes back, the
+    new one takes the place of the old one, which would be waited for otherwise."""
+
+    def __init__(self, serve, leave=lambda: None):
+        self.serve = serve  # (connection, address), until it is over
+        self.leave = leave  # what it waits for won't come
+        self.connection = self.address = self.thread = None
+
+    def accept(self, server):
+        while True:
+            connection, (address, _) = server.accept()
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for name, seconds in (("TCP_KEEPIDLE", 10), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 3)):
+                if hasattr(socket, name):
+                    connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), seconds)
+            if self.thread:
+                if address == self.address:
+                    try:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass  # it was over
+                    self.leave()
+                self.thread.join()
+            self.connection, self.address = connection, address
+            self.thread = threading.Thread(target=self.serve, args=(connection, address), daemon=True)
+            self.thread.start()
+
+
 class Receiver:
     """Sender side: from the TCP connection to OwnTone's pipe."""
 
@@ -464,25 +493,23 @@ class Receiver:
             if not os.path.exists(path):
                 os.mkfifo(path, 0o666)
         server = socket.create_server(("", RELAY_PORT))
-        threading.Thread(target=self.accept, args=(server,), daemon=True).start()
+        threading.Thread(target=Turns(self.accepted).accept, args=(server,), daemon=True).start()
         threading.Thread(target=self.watch, daemon=True).start()
 
-    def accept(self, server):
-        while True:
-            connection, address = server.accept()
-            self.peer = address[0]
-            self.log("relay", f"receiver connected from {address[0]}")
-            with going_on(self.log, "relay"):
-                try:
-                    with connection, connection.makefile("rb") as stream:
-                        self.connection = connection
-                        self.on_receiver()
-                        self.serve(stream)
-                except (OSError, ValueError) as error:
-                    self.log("relay", f"connection dropped: {error}")
-            self.connection = None
-            self.log("relay", "receiver disconnected")
-            self.idle_at = 0
+    def accepted(self, connection, address):
+        self.peer = address
+        self.log("relay", f"receiver connected from {address}")
+        with going_on(self.log, "relay"):
+            try:
+                with connection, connection.makefile("rb") as stream:
+                    self.connection = connection
+                    self.on_receiver()
+                    self.serve(stream)
+            except (OSError, ValueError) as error:
+                self.log("relay", f"connection dropped: {error}")
+        self.connection = None
+        self.log("relay", "receiver disconnected")
+        self.idle_at = 0
 
     def answer(self, record):
         try:
