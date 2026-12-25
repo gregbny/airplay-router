@@ -24,6 +24,7 @@
       <div class="head"><h2 data-t="films"></h2><span class="soft" id="filmsStatus" role="status"></span></div>
       <label><input type="checkbox" id="listen"><span><span data-t="listen"></span><small class="soft" id="filmsHelp"></small></span></label>
       <label><input type="checkbox" id="replace"><span><span data-t="replace"></span><small class="soft" id="parts" style="white-space:pre-line"></small></span></label>
+      <label><input type="checkbox" id="upmix"><span><span data-t="upmix"></span><small class="soft" data-t="upmixHelp"></small></span></label>
       <label><input type="checkbox" id="evening"><span data-t="evening"></span></label>
       <label class="band"><span data-t="bass"></span><input type="range" id="bass" min="-12" max="6" step="1"><output id="bassValue"></output></label>
       <div id="filmsList"></div>
@@ -72,6 +73,7 @@ const T = {
     films:"5.1 films", listen:"Recognise the film", noPlex:"Set the Plex address in the container's settings first.",
     filmsHelp:"The router looks for the sound it receives in the file on Plex, and writes the result down. This alone changes nothing you hear.",
     replace:"Play the film's 5.1 instead of the stereo",
+    upmix:"Make a 5.1 out of the stereo (trial)", upmixHelp:"For what isn't a film found in Plex, music included: the voices to the centre, the ambience behind. A guess.",
     evening:"Evening: less bass, loud scenes held back", bass:"Bass",
     filmStates:{ idle:"", nothing:"Plex says that no film is playing.", searching:"Looking for the place in the film…", recognised:"Film recognised.", trouble:"Plex doesn't answer as expected, see the log." },
     film:"Film", recognised:"recognised", ofTime:"of the time", found:"first found after", unknown:"not recognised so far", noSurround:"stereo track",
@@ -97,6 +99,7 @@ const T = {
     films:"Films en 5.1", listen:"Reconnaître le film", noPlex:"Renseigne d'abord l'adresse de Plex dans les réglages du conteneur.",
     filmsHelp:"Le routeur cherche le son reçu dans le fichier sur Plex et note le résultat. Cette option seule ne change rien à ce que tu entends.",
     replace:"Jouer le 5.1 du film à la place de la stéréo",
+    upmix:"Fabriquer un 5.1 avec la stéréo (essai)", upmixHelp:"Pour tout ce qui n'est pas un film trouvé dans Plex, musique comprise : les voix au centre, l'ambiance derrière. C'est une estimation.",
     evening:"Soirée : moins de graves, scènes fortes retenues", bass:"Graves",
     filmStates:{ idle:"", nothing:"D'après Plex, aucun film n'est en lecture.", searching:"Je cherche l'endroit du film…", recognised:"Film reconnu.", trouble:"Plex ne répond pas comme prévu, voir le journal." },
     film:"Film", recognised:"reconnu", ofTime:"du temps", found:"trouvé au bout de", unknown:"pas encore reconnu", noSurround:"piste stéréo",
@@ -132,7 +135,7 @@ document.querySelectorAll("#controls button").forEach(b => b.onclick = () => pos
 $("silence").onchange = () => post("/api/inputs", { silence:$("silence").checked });
 $("keep").onchange = () => post("/api/inputs", { keep:$("keep").checked });
 $("listen").onchange = () => post("/api/inputs", { films:$("listen").checked });
-for (const k of ["replace", "evening"]) $(k).onchange = () => post("/api/inputs", { [k]:$(k).checked });
+for (const k of ["replace", "evening", "upmix"]) $(k).onchange = () => post("/api/inputs", { [k]:$(k).checked });
 const showBass = () => $("bassValue").textContent = `${$("bass").value > 0 ? "+" : ""}${$("bass").value} dB`;
 $("bass").oninput = showBass;
 $("bass").onchange = () => { post("/api/inputs", { bass:Number($("bass").value) }); $("bass").blur(); };
@@ -158,8 +161,8 @@ function line(s) {
 }
 function showFilms(f) {
   $("listen").checked = f.on; $("listen").disabled = !f.plex;
-  for (const k of ["replace", "evening"]) { $(k).checked = f[k]; $(k).disabled = !f.on; }
-  $("bass").disabled = !f.on;
+  for (const k of ["replace", "evening", "upmix"]) $(k).checked = f[k];
+  $("replace").disabled = !f.on; $("evening").disabled = $("bass").disabled = !f.on && !f.upmix;
   if (document.activeElement !== $("bass")) { $("bass").value = f.bass; showBass(); }
   $("filmsHelp").textContent = f.plex ? t.filmsHelp : t.noPlex;
   $("filmsStatus").textContent = f.on ? t.filmStates[f.status] || "" : "";

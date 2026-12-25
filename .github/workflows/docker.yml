@@ -83,6 +83,8 @@ jobs:
           cache-from: type=gha
       - run: for t in surround film; do docker run --rm -v "$PWD:/src:ro" --entrypoint python3 airplay-router:test /src/tests/test_$t.py || exit 1; done
         timeout-minutes: 2
+      - run: for t in film upmix surround; do docker run --rm -v "$PWD:/src:ro" --entrypoint python3 airplay-router:test /src/tests/test_$t.py || exit 1; done
+        timeout-minutes: 3
       - run: tests/films.sh airplay-router:test
         timeout-minutes: 8
 

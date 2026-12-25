@@ -43,6 +43,23 @@ def sent_again(before, after, window=0.15, alike=0.8):
     return found
 
 
+def after(tail, sound, alike=0.9):
+    """The bytes of `sound` to leave out when it begins before the end of `tail`, which was already played: all until
+    after it. None if it isn't there."""
+    import numpy as np
+
+    a, b = (np.frombuffer(x, "<i2").astype(np.float64).reshape(-1, 2).mean(axis=1) for x in (tail, sound))
+    if not 0 < len(a) <= len(b):
+        return None
+    length = 1 << (len(a) + len(b)).bit_length()
+    products = np.fft.irfft(np.fft.rfft(b, length) * np.conj(np.fft.rfft(a, length)), length)[: len(b) - len(a) + 1]
+    energy = np.concatenate(([0.0], np.cumsum(b * b)))
+    energy = energy[len(a) :] - energy[: len(energy) - len(a)]
+    likeness = products / np.sqrt(np.maximum(energy, len(a)) * max(float(a @ a), len(a)))
+    best = int(likeness.argmax())
+    return (best + len(a)) * FRAME if likeness[best] >= alike else None
+
+
 class Resume:
     KEPT = 40  # chunks of 100 ms: a source sends 2 s ahead, and tells its pause late
     PIECE = 10

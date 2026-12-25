@@ -98,6 +98,15 @@ print(subprocess.run("docker stats --no-stream probe; docker exec probe ps -o pi
 assert film["track"] == 1 and film["lost"] == 0 and film["error"] < 0.05, film
 assert film["matched"] >= film["heard"] - 12 and film["in_time"] >= 0.9 * film["matched"], film
 assert "secret-token" not in report
-ask(PROBE + "/api/inputs", "POST", {"films": False})
+ask(PROBE + "/api/inputs", "POST", {"films": False, "upmix": True})  # the same sound, without its film: a guess
+time.sleep(6)
+before = ask(SENDER + "/api/state")["film"]
+record("guess", 6)
+after = ask(SENDER + "/api/state")["film"]
+print("made out of the stereo:", before, after, flush=True)
+assert after["seconds"] - before["seconds"] > 5 and after["late"] == before["late"], "too late for the speakers"
+subprocess.run(["docker", "run", "--rm", "--entrypoint", "python3", "-v", os.getcwd() + "/tests:/tests:ro", "-v", os.environ["WORK"] + ":/work",
+                os.environ["IMAGE"], "/tests/guess_heard.py", "/work"], check=True)
+ask(PROBE + "/api/inputs", "POST", {"upmix": False})
 wait("the program stops", lambda: "listener.py" not in subprocess.run(["docker", "exec", "probe", "ps", "-o", "args"], stdout=subprocess.PIPE, text=True).stdout, 10)
 PY

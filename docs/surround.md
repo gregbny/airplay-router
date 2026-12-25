@@ -60,6 +60,12 @@ What goes above the voices is held back, but for the front of a speaker that has
 from 3 dB on, by half, 6 dB at most. In the evening, from 0 dB on, by three quarters, 12 dB at most, and the bass is
 6 dB lower. The level of the voices is measured in the centre channel. The film appears in 1.5 s, and leaves in 50 ms when what is received differs.
 
+## Without the film (`probe/upmix.py`)
+
+A 5.1 made out of the stereo, 46 ms later: for each frequency, over 80 ms, the part that both sides share goes to the
+centre, the part they don't share though it is on both sides goes to the surrounds, 80 % of it, and so does what is opposite on the two
+sides, as Dolby Surround hides it. What is on one side stays there. The rest is as for a film, which takes over when it is recognised.
+
 ## In step with the stereo (`probe/ring.py`)
 
 The stereo takes the same way as always. The film's mixes, four at most, follow it, a few ms later, with the same play times.

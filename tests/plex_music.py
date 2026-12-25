@@ -3,6 +3,7 @@ starts the container's own program. The real Caldera signs in and plays, without
 import base64
 import json
 import math
+import random
 import re
 import ssl
 import struct
@@ -22,12 +23,13 @@ questions = []
 
 
 def make():
-    """A burst every 3 seconds, and a faint sound in between: music is never made of zeros."""
+    """A burst every 3 seconds, on a faint noise: as in music, no moment is like another one, and there are no zeros."""
     for number, rate in RATES.items():
         with wave.open(f"/tmp/{number}.wav", "wb") as f:
             f.setparams((2, 2, rate, 0, "NONE", ""))
-            f.writeframes(b"".join(struct.pack("<hh", *[int((9000 if rate <= i < 1.2 * rate else 300) * math.cos(i * 0.05))] * 2)
-                                   for i in range(3 * rate)) * (SECONDS // 3))
+            noise = random.Random(number)
+            f.writeframes(b"".join(struct.pack("<hh", *[noise.randrange(-300, 301) + int(9000 * math.cos(i * 0.05)) * (rate <= i % (3 * rate) < 1.2 * rate)] * 2)
+                                   for i in range(SECONDS * rate)))
         subprocess.run(["flac", "-sf", f"/tmp/{number}.wav", "-o", f"/tmp/{number}.flac"], check=True)
 
 

@@ -20,6 +20,7 @@ import numpy as np
 import relay
 from stage import Stage, samples
 from surround import LOW, QUIET, RATE, Film, Follower, low_rate
+from upmix import SIZE, Upmix
 
 NS = 1_000_000_000
 POLL_SECONDS = 3
@@ -87,6 +88,7 @@ class Watched:
         self.heard = self.matched = self.in_time = 0  # frames that are not silence
         self.first = self.plex_off = None
         self.stage, self.replaced = Stage(), 0
+        self.found = None, None  # 5.1 of the last chunk, and how much of it there is, for each frame
         self.unknown = 40  # seconds of sound without finding it, before telling
         self.errors, self.energy = np.zeros(2), np.zeros(6)
         self.reading = 0.0  # seconds spent on the last read of the file
@@ -106,15 +108,15 @@ class Watched:
         self.follower.due = 0
 
     def push(self, stereo, start, session, replace=False):
-        """What it says, and what the speakers play instead of this chunk, or None."""
+        """What it says, and what the speakers play instead of this chunk, or None. `replace` None: see `found`."""
         follower = self.follower
         if follower.next is None and np.sqrt(np.mean(stereo**2)) > QUIET:
             self.look(position(session, start))
         said = len(follower.log)
-        six, share = follower.push(stereo)
+        six, share = self.found = follower.push(stereo)
         out = self.stage.push(stereo, six, share, follower.gain or 1) if replace else None
-        if out is not None:
-            self.replaced += len(out)
+        if out is not None or replace is None and share.max():
+            self.replaced += len(stereo)
         if np.sqrt(np.mean(stereo**2)) > QUIET:
             self.heard += len(stereo)
             if share.min() == 1:
@@ -162,7 +164,8 @@ class Listener:
     def __init__(self, plex, say, play=lambda start, sound: None):
         self.plex, self.say = plex, say
         self.play = play  # the sound of the film
-        self.replace, self.evening, self.bass = False, False, 0.0
+        self.films, self.replace, self.evening, self.bass, self.mixes = plex is not None, False, False, 0.0, None
+        self.upmix, self.stage = None, Stage()  # for all that isn't a film found: see upmix.py
         self.sessions = []
         self.trouble = None
         self.watched = None
@@ -174,7 +177,7 @@ class Listener:
 
     def poll(self):
         while True:
-            if time.monotonic() - self.last_sound < 15:
+            if self.films and time.monotonic() - self.last_sound < 15:
                 self.refresh()
             time.sleep(POLL_SECONDS if self.sessions else 1)
 
@@ -198,6 +201,8 @@ class Listener:
 
     def choose(self):
         """The film to compare with. With several, the next one when this one can't be recognised."""
+        if not self.films:
+            return None
         usable = [s for s in self.sessions if time.monotonic() - self.refused.get(s["key"], -600) > 300]
         if not usable:
             return None
@@ -212,9 +217,27 @@ class Listener:
         stereo = np.frombuffer(audio, np.int16).reshape(-1, 2).astype(np.float32) / 32768
         jumped = self.expected is not None and abs(start - self.expected) > 50_000_000
         self.expected = start + len(stereo) * NS // RATE
+        if self.upmix and jumped:
+            self.upmix = Upmix()
         session = self.choose()
-        if not session:
-            return self.tell()
+        six, share = self.look(stereo, start, session, jumped) if session else (None, None)
+        if self.upmix:
+            self.set_stage(self.stage)
+            guess = self.upmix.push(stereo)
+            share = np.zeros(len(stereo)) if share is None or not self.replace else share
+            before, six, share = self.upmix.late(stereo, six, share)
+            first = min(self.upmix.nothing, len(stereo))
+            self.upmix.nothing -= first
+            if first < len(stereo):
+                out = self.stage.push(before[first:], (guess * (1 - share) + six)[first:], np.ones(len(stereo) - first))
+                self.play(start + (first - SIZE) * NS // RATE, samples(out))
+        self.tell()
+
+    def set_stage(self, stage):
+        stage.evening, stage.bass, stage.mixes = self.evening, self.bass, self.mixes or stage.mixes
+
+    def look(self, stereo, start, session, jumped):
+        """For the film in this sound: its 5.1 and how much of it there is, or None twice."""
         if not self.watched or self.watched.key != session["key"]:
             if self.watched:
                 self.say(film=self.watched.numbers())
@@ -226,15 +249,16 @@ class Listener:
                     raise ValueError("no sound track")
             except (OSError, ValueError, KeyError, IndexError, http.client.HTTPException) as error:
                 self.refused[session["key"]] = time.monotonic()
-                return self.say(log=f"film: no file from Plex ({type(error).__name__} {getattr(error, 'code', '')})")
+                self.say(log=f"film: no file from Plex ({type(error).__name__} {getattr(error, 'code', '')})")
+                return None, None
             self.number += 1
             self.watched = Watched(self.number, session, path, tracks)
             self.say(log=f"film {self.number}: {session['app']}, tracks {tracks}")
         elif jumped:
             self.watched.follower.restart()
         w = self.watched
-        w.stage.evening, w.stage.bass, w.stage.mixes = self.evening, self.bass, self.mixes or w.stage.mixes
-        said, out = w.push(stereo, start, session, self.replace)
+        self.set_stage(w.stage)
+        said, out = w.push(stereo, start, session, None if self.upmix else self.replace)
         if out is not None:
             self.play(start, samples(out))
         if lost := w.lost():
@@ -243,11 +267,14 @@ class Listener:
             self.say(log=f"film {w.number}: {what} at {at:.1f} s, track {track}, after {w.heard / RATE:.1f} s of sound"
                      + (f", difference {more['error']:.4f}, Plex {w.plex_off:+.1f} s off" if more else ""))
             self.told = 0
-        self.tell()
+        return w.found
 
     def set(self, values):
         self.replace, self.evening = values.get("replace") is True, values.get("evening") is True
         self.bass, self.mixes = float(values.get("bass") or 0), values.get("mixes")
+        self.films = self.plex is not None and values.get("films") is not False
+        if (values.get("upmix") is True) != bool(self.upmix):
+            self.upmix = None if self.upmix else Upmix()
 
     def tell(self):
         if time.monotonic() - self.told > 5:
@@ -270,7 +297,7 @@ def main():
             films.write(relay.film_record(start, sound))
             films.flush()
 
-    listener = Listener(Plex(os.environ["PLEX_URL"], os.environ.get("PLEX_TOKEN", "")), say, play)
+    listener = Listener(Plex(os.environ["PLEX_URL"], os.environ.get("PLEX_TOKEN", "")) if os.environ["PLEX_URL"] else None, say, play)
     threading.Thread(target=listener.poll, daemon=True).start()
     source = sys.stdin.buffer
     while len(head := source.read(relay.RECORD.size)) == relay.RECORD.size:

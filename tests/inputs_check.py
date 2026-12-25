@@ -177,18 +177,10 @@ assert not found["room"]["last"] or found["room"]["last"] - paused < 1500, "the 
 assert ask(PROBE + "/api/now")["state"] == "paused"
 
 
-def resumed(one):
-    """The pause may have cut a burst in two, and Caldera forgets the 250 ms it had ready: the first interval can be
-    that much shorter. Never longer, but for the 12.5 ms of silence that Caldera itself adds when a pause finds its
-    own reserve not quite full ("Jitter buffer primed: fill=95%")."""
-    first = one["onsets"][1] - one["onsets"][0]
-    assert 2540 < first < 3015, f"a hole after the pause: {first}"
-    return {**one, "onsets": one["onsets"][1:]}
-
-
+# Caldera forgets the 250 ms it had ready: the router makes it go back, and leaves out what comes twice
 listening = Listening(14)
 ask(PROBE + "/api/control", {"action": "play"})
-steady({name: resumed(one) for name, one in listening.heard().items()})
+steady(listening.heard())
 
 print("A pause from the phone, known later", flush=True)
 player("playback/pause")
@@ -205,13 +197,19 @@ print(f"  Caldera answers in {slowest * 1000:.0f} ms at most during its pause", 
 assert slowest < 1.5 and "what it plays is unknown: TimeoutError" not in logs("probe")
 listening = Listening(14)
 player("playback/play")
-steady({name: resumed(one) for name, one in listening.heard().items()})
+steady(listening.heard())
 
 print("The next track, at another rate", flush=True)
 ask(PROBE + "/api/control", {"action": "next"})
 wait("next track", lambda: ask(PROBE + "/api/now")["title"] == "Song 2")
 time.sleep(3)
 steady(Listening(12).heard())
+ask(PROBE + "/api/control", {"action": "pause"})
+time.sleep(3)
+listening = Listening(12)
+ask(PROBE + "/api/control", {"action": "play"})
+steady(listening.heard())
+assert "doesn't come again" not in logs("probe"), "a pause wasn't joined"
 print(docker("caldera", "sh", "-c", "ps -eo rss,pcpu,args | grep '[a]pp-\\|[p]lex_music'"), flush=True)
 
 print("Spotify takes it back", flush=True)

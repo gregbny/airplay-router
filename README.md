@@ -134,6 +134,10 @@ moment that isn't recognised is played as it came. How it works: [docs/surround.
    can have a part, the others play the stereo. The page tells when no chosen speaker plays one of the parts.
 4. Tick **Play the film's 5.1 instead of the stereo**. **Evening** lowers the bass and holds back the loud scenes.
 
+**Make a 5.1 out of the stereo** does it for all the rest, music included, with or without Plex: what is the same on both
+sides goes to the voices, what is on both sides without being alike goes behind. It is a guess, as an amplifier makes, and
+the parts always add up to the stereo.
+
 Save a **profile** with these parts and the delays of your film seat. Both containers must have the same version. The
 report has the details, without the title. The router reads the original file from Plex while you watch, as a second
 viewer would. The recognition is a separate program with a low priority: if it fails, the stereo goes on.
@@ -229,7 +233,7 @@ pipe (`caldera/asound.conf`), and `caldera/run.py` sends it to the receiver's po
 PulseAudio into a pipe too. `spotify/run.py` sends it to port 8094, with what Soloist's local WebSocket says; the orders
 go back the same way, so that this WebSocket, which has no password, is never open to the network.
 
-Tests: `test_*.py` with Python (`test_film.py`, `test_surround.py` and `test_resume.py` need numpy), `test_calibration.mjs` with node, all in `tests/` (no network).
+Tests: `test_*.py` with Python (`test_film.py`, `test_upmix.py`, `test_surround.py` and `test_resume.py` need numpy), `test_calibration.mjs` with node, all in `tests/` (no network).
 `tests/films.sh` plays a made-up film and compares what three speakers play with what its mix must be. `tests/keep.sh` checks the pauses that keep the sound.
 `tests/inputs.sh` plays the other sources, with stand-ins for Spotify, and for the Plex server of a real Caldera. `tests/stream.sh`
 streams from OwnTone to the image on a private Docker network, and compares the play times of a

@@ -27,6 +27,7 @@ import xml.etree.ElementTree as ElementTree
 from collections import deque
 
 import relay
+import resume
 
 AIRPLAY = "airplay"
 LEAD_NS = 1_300_000_000  # as app.RELAY_LEAD
@@ -201,6 +202,8 @@ class Router:
     def send(self, name, play_time, audio):
         if self.offer(name, audio):
             self.forwarder.play(play_time, audio)
+            if self.forwarder.ear and self.forwarder.ear.upmix:
+                self.forwarder.ear.hear(play_time, audio)
 
     def cut(self, name):
         with self.lock:
@@ -522,6 +525,8 @@ class Remote(Music):
     PORT = 0
     JOIN_BYTES = 2 * relay.RATE * relay.FRAME
     KEPT_BYTES = 5 * relay.RATE * relay.FRAME  # in a pause: 1.3 s that were not heard, and the start of what follows
+    TAIL_BYTES = relay.RATE // 10 * relay.FRAME  # enough to know it again
+    AGAIN_BYTES = 3 * relay.RATE // 2 * relay.FRAME  # where to look for it
     SILENCE = bytes(64 * relay.FRAME)  # music has no such run of zeros, unless it is silent too
 
     def __init__(self, router, port=None):
@@ -530,6 +535,20 @@ class Remote(Music):
         self.address = None
         self.joining = 0  # bytes in which the silence of a pause is still to be found
         self.silent = False  # and it has begun
+        self.tail = b""  # the last sound it sent
+        self.again = None  # after a pause in which it went back a little: what it sends, until that sound is found
+
+    def went_back(self):
+        """In a pause: some of what it has already sent comes again after it."""
+        import numpy  # noqa: F401 now rather than when each moment counts
+        with self.changed:
+            if self.paused:
+                self.again = b""
+
+    def skip(self):
+        with self.changed:
+            self.tail, self.again = b"", None
+        super().skip()
 
     def hold(self):
         """The pause may be known late: its silence would be heard after it, between what was kept and the rest."""
@@ -537,7 +556,7 @@ class Remote(Music):
             return
         super().hold()
         with self.changed:
-            self.silent = False
+            self.silent, self.again = False, None
             while self.queue and self.queue[-1].endswith(self.SILENCE):
                 last = self.queue.pop()
                 kept = len(last.rstrip(b"\0"))
@@ -552,6 +571,15 @@ class Remote(Music):
         length = duration(audio)
         if self.joining > 0:
             audio = self.join(audio)
+        with self.changed:
+            if self.again is not None and audio.strip(b"\0"):
+                audio = self.find(audio)
+        if kept := len(audio.rstrip(b"\0")):
+            self.tail = (self.tail + audio[: kept + -kept % relay.FRAME])[-self.TAIL_BYTES :]
+        with self.changed:
+            while len(audio) > self.CHUNK and (generation is None or generation == self.generation):
+                self.queue.append(audio[: self.CHUNK])
+                audio = audio[self.CHUNK :]
         super().feed(audio, generation)
         with self.changed:
             if self.paused:
@@ -559,6 +587,17 @@ class Remote(Music):
 
     def full(self):
         return sum(map(len, self.queue)) >= self.KEPT_BYTES
+
+    def find(self, audio):
+        """What comes after the sound that was the last one before the pause: nothing is lost, nothing comes twice."""
+        self.again += audio
+        found = resume.after(self.tail, self.again)
+        if found is None and len(self.again) < self.AGAIN_BYTES:
+            return b""
+        audio, self.again = self.again[found or 0 :], None
+        if found is None:
+            self.router.log(self.name, "the end of the sound before the pause doesn't come again")
+        return audio
 
     def join(self, audio):
         if not self.paused:
@@ -712,6 +751,7 @@ class Caldera(Remote):
     PLAYER_PORT = 32500
     PORT = CALDERA_PORT
     ARTWORK_PORT = 32501  # of run.py, in that container
+    BACK_MS = 800  # it forgets the 250 ms it had ready at each pause, and starts up to 200 ms after the place it is given
     HEADERS = {"X-Plex-Client-Identifier": "airplay-router", "X-Plex-Device-Name": "airplay-router"}
 
     def __init__(self, router, port=None):
@@ -778,8 +818,14 @@ class Caldera(Remote):
             self.set_position(int(line.get("time")))
         if state == "playing":
             self.go()
-        elif state == "paused":
+        elif state == "paused" and not self.paused:
             self.hold()
+            if self.tail and line.get("time"):
+                try:
+                    self.player("playback/seekTo", offset=max(0, int(line.get("time")) - self.BACK_MS))
+                    self.went_back()
+                except OSError as error:
+                    self.router.log("caldera", f"it can't go back, a moment of the music will be missing: {error}")
         elif state == "stopped" and self.track:
             self.go()
             self.end()

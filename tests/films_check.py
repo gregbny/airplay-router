@@ -12,6 +12,8 @@ from pathlib import Path
 sys.path[:0] = [sys.argv[2] if len(sys.argv) > 2 else str(Path(__file__).parent.parent / "probe"), str(Path(__file__).parent)]
 import ear  # noqa: E402
 import fake_plex  # noqa: E402
+import ring  # noqa: E402
+import sound  # noqa: E402
 
 PORT, NS, CHUNK = 32499, 1_000_000_000, 17640
 film = sys.argv[1]
@@ -50,9 +52,9 @@ begin = time.monotonic()
 sounds = [stereo(1, 70, 14), stereo(1, 5, 10), stereo(0, 40, 10), stereo(0, 50, 5)]
 played = []  # (play time, how long before it, frames)
 one = ear.Ear(f"127.0.0.1:{PORT}", fake_plex.TOKEN, log)
-one.play = lambda start, sound: played.append((start, start - time.monotonic_ns(), len(sound) // 8))
+one.play = lambda start, audio: played.append((start, start - time.monotonic_ns(), len(audio) // ring.FRAME))
 one.start()
-one.set(replace=True)
+one.set(replace=True, mixes=[sound.film("front"), sound.film("back"), None, None])
 one.switch(True)
 refused = ear.Ear(f"127.0.0.1:{PORT}", "wrong", log)
 refused.start()

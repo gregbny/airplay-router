@@ -2,14 +2,17 @@ import base64
 import importlib.util
 import json
 import os
+import random
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from array import array
 from pathlib import Path
 
@@ -320,6 +323,41 @@ class InputsTest(unittest.TestCase):
             heard = b"".join(caldera.queue) + b"".join(caldera.join(c) if caldera.joining > 0 else c for c in chunks[first:])
             expected = music[:size] + before + music
             self.assertEqual(heard[: len(expected) - size], expected[: len(expected) - size])
+
+    def test_nothing_is_lost_nor_heard_twice_at_a_pause_of_caldera(self):
+        """It forgets what it had ready, then goes back as it was told: up to the sample, the sound goes on."""
+        size, frame = inputs.Caldera.CHUNK, inputs.relay.FRAME
+        rng = random.Random(1)
+        music = b"".join(struct.pack("<2h", *[rng.randrange(-9000, 9000)] * 2) for _ in range(5 * 44100))
+        line = '<MediaContainer><Timeline type="music" state="%s" time="1900"/></MediaContainer>'
+        stop = 90_001 * frame
+        for back, late in ((20_000, 0), (9_000, 7), (50_000, 0), (-10_000, 0)):
+            caldera, orders = inputs.Caldera(self.router, 0), []
+            caldera.address, caldera.player = "10.0.0.3", lambda path, **values: orders.append((path, values))
+            caldera.full = lambda: False  # nothing waits here
+            heard = []
+            self.router.send = lambda name, start, audio: heard.append(audio)
+            stream = music[:stop] + bytes(size * (late + 3) + 5 * frame)
+            pieces = [stream[i : i + size] for i in range(0, len(stream), size)]
+            for i, piece in enumerate(pieces):
+                if i == stop // size + 1 + late:
+                    caldera.timeline(line % "paused")
+                    caldera.timeline(line % "paused")  # asked twice a second
+                with unittest.mock.patch.object(caldera.changed, "wait", lambda *_: None), unittest.mock.patch.object(inputs, "LEAD_NS", 10**12):
+                    caldera.feed(piece)
+            self.assertEqual(orders, [("playback/seekTo", {"offset": 1100})])
+            caldera.go()
+            rest = music[stop - back * frame :]
+            rest = rest[: len(rest) // size * size]
+            with unittest.mock.patch.object(inputs, "LEAD_NS", 10**12):
+                for i in range(0, len(rest), size):
+                    caldera.feed(rest[i : i + size])
+            got = b"".join(heard)
+            if back > 0:
+                self.assertTrue(got.endswith(music[stop - 2000 * frame : stop - back * frame + len(rest)]))
+            else:  # it isn't there: then nothing is left out
+                self.assertTrue(got.endswith(music[stop - 2000 * frame : stop] + rest))
+            self.assertIsNone(caldera.again)
 
     def test_caldera_is_not_held_up_by_a_pause_and_stays_paused(self):
         self.router.awake_until = time.monotonic_ns() + 10**12

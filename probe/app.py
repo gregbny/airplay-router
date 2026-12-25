@@ -370,7 +370,7 @@ class Probe:
         self.inputs_file = data_dir / "inputs.json"
         self.ear = ear.Ear(os.environ.get("PLEX_URL", "").strip(), os.environ.get("PLEX_TOKEN", "").strip(), self.add_log)
         self.films = False  # recognise the films
-        self.replace = self.evening = False  # and play their 5.1, with the loud parts held back
+        self.replace = self.evening = self.upmix = False  # and play their 5.1, with the loud parts held back
         self.bass = 0.0  # dB, in the films
         self.silence = False  # a realtime stream that goes silent at once is paused
         self.services = None
@@ -383,7 +383,7 @@ class Probe:
     def load(self):
         try:
             saved = json.loads(self.inputs_file.read_text())
-            self.films, self.silence, self.replace, self.evening = (saved.get(k) is True for k in ("films", "silence", "replace", "evening"))
+            self.films, self.silence, self.replace, self.evening, self.upmix = (saved.get(k) is True for k in ("films", "silence", "replace", "evening", "upmix"))
             if type(saved.get("bass")) in (int, float):
                 self.bass = max(-12.0, min(6.0, float(saved["bass"])))
             if saved.get("model") in MODELS:
@@ -407,7 +407,7 @@ class Probe:
     def save(self):
         sessions = self.all_sessions()
         self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence, "keep": self.keeps(),
-                                               "replace": self.replace, "evening": self.evening, "bass": self.bass, "model": self.model,
+                                               "replace": self.replace, "evening": self.evening, "upmix": self.upmix, "bass": self.bass, "model": self.model,
                                                **({"name": self.name} if self.name != NAME else {})}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
@@ -609,13 +609,13 @@ class Probe:
         elif path == "/api/control" and self.router:
             self.router.control(values.get("action"))
         elif path == "/api/inputs" and self.router and any(
-                type(values.get(k)) is bool for k in ("films", "silence", "keep", "replace", "evening")) | ("bass" in values):
+                type(values.get(k)) is bool for k in ("films", "silence", "keep", "replace", "evening", "upmix")) | ("bass" in values):
             with self.lock:
                 if "bass" in values:
                     if type(values["bass"]) not in (int, float) or not -12 <= values["bass"] <= 6:
                         raise ValueError("bass")
                     self.bass = float(values["bass"])
-                for k in ("films", "silence", "replace", "evening"):
+                for k in ("films", "silence", "replace", "evening", "upmix"):
                     if type(values.get(k)) is bool:
                         setattr(self, k, values[k])
                 if type(values.get("keep")) is bool and self.keep:
@@ -628,8 +628,8 @@ class Probe:
 
     def tell_ear(self):
         self.ear.set(replace=self.replace, evening=self.evening, bass=self.bass)
-        if self.films != self.ear.on:
-            self.ear.switch(self.films)
+        if (self.films, self.upmix) != (self.ear.on, self.ear.upmix):
+            self.ear.switch(self.films, self.upmix)
 
     def now(self):
         """What plays, for other apps too, such as wiim-volsync."""

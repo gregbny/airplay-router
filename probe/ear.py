@@ -24,25 +24,28 @@ class Ear:
 
     def __init__(self, address, token, log):
         self.address, self.token, self.log = address, token, log
-        self.on = False
+        self.on = False  # for the films, or
+        self.upmix = False  # to make a 5.1 of any sound
         self.queue = deque(maxlen=QUEUE)  # when full, the oldest go
         self.ready = threading.Condition()
         self.process = None
         self.status = "idle"
         self.films = []  # numbers of each film, see listener.Watched
         self.runs = 0
-        self.settings = {"replace": False, "evening": False, "bass": 0, "mixes": None}  # no mixes: a sender that hasn't told them
+        self.settings = {"replace": False, "evening": False, "bass": 0, "mixes": None, "films": False, "upmix": False}  # no mixes: a sender that hasn't told them
         self.play = lambda start, sound: None  # what the speakers get instead of the stereo, see stage.py
         self.new_settings = False
 
     def start(self):
         threading.Thread(target=self.feed, daemon=True).start()
 
-    def switch(self, on):
-        self.on = on and bool(self.address)
+    def switch(self, on, upmix=False):
+        self.on, self.upmix = on and bool(self.address), upmix
+        self.set(films=self.on, upmix=upmix)
         if not self.on:
-            self.queue.clear()
             self.status = "idle"
+        if not self.on and not upmix:
+            self.queue.clear()
             if self.process:
                 self.process.kill()
 
@@ -51,7 +54,7 @@ class Ear:
         self.new_settings = True
 
     def hear(self, start, audio):
-        if self.on:
+        if self.on or self.upmix:
             self.queue.append((start, audio))
             if self.ready.acquire(blocking=False):
                 self.ready.notify()
@@ -75,7 +78,7 @@ class Ear:
                 self.process.stdin.write(relay.audio_record(start, audio))
                 self.process.stdin.flush()
             except (OSError, ValueError) as error:
-                if self.on:
+                if self.on or self.upmix:
                     self.log("films", f"the recognition stopped ({type(error).__name__}), starting again in 10 s")
                     self.status = "trouble"
                     time.sleep(10)
@@ -113,7 +116,7 @@ class Ear:
             while len(head := stream.read(relay.RECORD.size)) == relay.RECORD.size:
                 _, length, start = relay.RECORD.unpack(head)
                 sound = stream.read(length)
-                if self.on and self.settings["replace"] and self.settings["mixes"] and len(sound) == length:
+                if (self.on and self.settings["replace"] or self.upmix) and self.settings["mixes"] and len(sound) == length:
                     self.play(start, sound)
 
     def take(self, said, run):
