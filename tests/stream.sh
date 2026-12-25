@@ -30,7 +30,7 @@ with wave.open(sys.argv[1] + "/tone.wav", "wb") as f:
 with wave.open(sys.argv[1] + "/bursts.wav", "wb") as f:  # 0.2 s every 3 s, the right half as loud
     f.setparams((2, 2, 44100, 0, "NONE", ""))
     f.writeframes(b"".join(struct.pack("<hh", *[int(a * math.cos(i * 0.06)) if 66150 <= i % 132300 < 74970 else 0 for a in (12000, 6000)])
-                           for i in range(44100 * 180)))
+                           for i in range(44100 * 360)))
 with wave.open(sys.argv[1] + "/noise.wav", "wb") as f:  # never twice the same
     f.setparams((2, 2, 44100, 0, "NONE", ""))
     noise = random.Random(1)
