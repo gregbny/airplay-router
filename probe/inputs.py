@@ -771,6 +771,7 @@ class Caldera(Remote):
     def serve(self, connection, address):
         self.router.log("caldera", f"connected from {address}")
         self.address = address
+        self.stale = False  # that was for the last connection
         try:
             with connection:
                 self.read(connection.fileno())
