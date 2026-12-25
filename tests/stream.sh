@@ -337,7 +337,9 @@ calibrate("both")
 calibrate("right")  # OwnTone then has two streams
 
 # The speakers stay chosen after a restart, even if OwnTone has forgotten them. All through the router's page.
-subprocess.run("docker exec sender sh -c 'pkill owntone; rm -f $(find / -xdev -name songs3.db)' ; docker restart sender", shell=True, check=True)
+# Once it has stopped: it writes them when it ends
+subprocess.run("docker stop sender && docker run --rm --volumes-from sender --entrypoint rm $(docker inspect -f '{{.Config.Image}}' sender) /data/owntone/songs3.db"
+               " && docker start sender", shell=True, check=True)
 def through():
     try:
         return {s["name"]: s for s in ask(PROBE + "/sender/api/state")["speakers"] or []}
