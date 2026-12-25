@@ -54,7 +54,8 @@ class Router:
     STARTING_NS = 6 * NS  # an iPhone's sound comes this long after a button at most
     LATE_NS = 2 * NS  # and it may still tell the pause that was before that button
     LET_GO_SECONDS = 2.5  # an iPhone that hands its music over to another player stops by itself in that time
-    JUMP = 25  # points: an app that puts the volume at 100% from further away has lost it, nobody asked for that
+    JUMP, TOP = 25, 88  # points, %: from so far to the top at once, it's an app that believes the volume was at 100%.
+    # Caldera's own is, and the Calderas of the house tell each other: one step down from there is 94
 
     def __init__(self, forwarder, log, run_dir):
         self.forwarder = forwarder
@@ -248,8 +249,8 @@ class Router:
             now = self.forwarder.volume
             if name != self.active or percent == now:
                 return
-            if percent == 100 and now is not None and now < 100 - self.JUMP:
-                self.log("inputs", f"the volume of {name} jumps from {now} to 100: ignored")
+            if percent >= self.TOP and now is not None and percent - now > self.JUMP:
+                self.log("inputs", f"the volume of {name} jumps from {now} to {percent}: ignored")
                 self.sources[name].set_volume(now)
                 return
             self.log("inputs", f"volume {percent}, by {name}")

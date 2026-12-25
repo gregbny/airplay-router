@@ -188,8 +188,10 @@ class InputsTest(unittest.TestCase):
         self.router.volume("music", 53)
         self.router.airplay("volume", 0.0)  # what its app does by itself
         self.assertEqual(self.forwarder.volume, 53)
-        self.router.volume("music", 100)
-        self.assertEqual((self.forwarder.volume, told[-1]), (53, 53))
+        for wrong in (100, 94):
+            told.clear()
+            self.router.volume("music", wrong)
+            self.assertEqual((self.forwarder.volume, told), (53, [53]))
         self.router.volume("music", 80)
         self.router.volume("music", 100)
         self.assertEqual(self.forwarder.volume, 100)
