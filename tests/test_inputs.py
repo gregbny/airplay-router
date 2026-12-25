@@ -500,12 +500,12 @@ class InputsTest(unittest.TestCase):
         self.router.announce_new()
         self.router.announce_new()
         self.assertEqual(len(told()), 1)  # a plain one meanwhile
-        (self.folder / "late").write_bytes(base64.b64decode(told()[0]) + b"\0")
+        (self.folder / "late").write_bytes(b"\xff\xd8 the cover")
         self.router.next_try = 0
         self.router.announce_new()
         self.router.announce_new()
         self.assertEqual(len(told()), 2)
-        self.assertNotEqual(*told())
+        self.assertEqual(base64.b64decode(told()[1]), b"\xff\xd8 the cover")
 
     def test_music_or_a_video(self):
         source = self.router.airplay_source
