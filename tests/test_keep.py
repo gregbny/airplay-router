@@ -1,4 +1,5 @@
 import json
+import math
 import struct
 import sys
 import tempfile
@@ -219,6 +220,35 @@ class KeepTest(unittest.TestCase):
         sound = self.keep.sounds()
         self.assertEqual(len(sound), 44 + 2 * relay.RATE * relay.FRAME)
         self.assertEqual(keep.levels(sound[44:], keep.Keep.WINDOW)[14:21], [8000, 4002, 2701, 1001, 280, 190, 8000])
+
+    def test_a_fade_is_undone_and_the_music_left_alone(self):
+        """A quiet moment right after the pause stays quiet, wherever the fade falls in the chunks."""
+        def pack(values):
+            return b"".join(struct.pack("<hh", round(v), round(v)) for v in values)
+
+        def loud(sound):
+            return [keep.loudness(sound[i : i + 1764]) for i in range(0, len(sound) - 1763, 1764)]
+
+        def faded(values, lost):
+            return pack(v * 10 ** (-lost(i * 1000 / relay.RATE) / 20) for i, v in enumerate(values))
+
+        # as in a real one: quiet, then a beat 220 ms later
+        music = [(700 if i < 9700 else 9000) * math.sin(i / 9) for i in range(relay.RATE // 2)]
+        wanted = loud(pack(music))
+        for silence in (0, 1323, 4000):
+            sound = bytes(4 * silence) + faded(music, keep.lost_in)
+            self.keep.rising, got = (70, 0), b""
+            for i in range(0, len(sound), relay.CHUNK_FRAMES * 4):
+                chunk = sound[i : i + relay.CHUNK_FRAMES * 4]
+                got += self.keep.rise(chunk) if self.keep.rising and chunk.strip(b"\0") else chunk
+            self.assertIsNone(self.keep.rising)
+            for i, (a, b) in enumerate(zip(loud(got[4 * silence :])[1:], wanted[1:])):
+                self.assertAlmostEqual(a, b, delta=0.5, msg=(silence, i))
+        before = [(9000 if i < 6000 else 1500) * math.sin(i / 9) for i in range(relay.RATE * 3 // 10)]
+        end = len(before) * 1000 / relay.RATE
+        got = keep.unfade(faded(before, lambda ms: keep.lost_out(end - ms)), 72, lambda at: keep.lost_out(end - at * 1000 / relay.RATE))
+        for i, (a, b) in enumerate(list(zip(loud(got), loud(pack(before))))[:24]):
+            self.assertAlmostEqual(a, b, delta=1, msg=i)
 
     def test_a_sound_that_stops_at_once_is_only_joined(self):
         heard, shift = self.joined([])

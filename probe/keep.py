@@ -23,6 +23,10 @@ import relay
 MS, NS = 1_000_000, 1_000_000_000
 REALTIME, BUFFERED = 96, 103
 MOST = 50  # dB: a fade isn't undone further, there is only noise left
+LOUDER = 6  # dB, than before the pause: a fade that isn't Plexamp's
+# Plexamp's fade before a pause, from seven real ones: ms before its end, dB
+FADE_OUT = ((330, 0), (300, 3), (280, 4), (260, 8), (240, 10), (220, 16), (200, 21), (180, 26), (160, 30), (140, 35),
+            (120, 39), (100, 43), (80, 45), (60, 50), (40, 53), (20, 60), (0, 66))
 
 
 def levels(audio, window):
@@ -49,31 +53,37 @@ def loudness(audio):
     return 10 * math.log10(sum(x * x for x in samples) / max(1, len(samples)) + 0.1)
 
 
-def unfade(audio, loud, rising=False):
-    """The same sound without the fade at its end, or at its start. `loud`: how loud it is without any.
-    The music has its own ups and downs: only what always goes the same way is taken for the fade."""
-    size = 2 * (relay.RATE // 50)
+def lost_out(ms):
+    """What Plexamp has taken off, in dB, this long before the end of its fade."""
+    for (after, db), (before, more) in zip(FADE_OUT, FADE_OUT[1:]):
+        if ms >= before:
+            return db + (more - db) * (after - min(ms, after)) / (after - before)
+    return FADE_OUT[-1][1]
+
+
+def lost_in(ms):
+    """The same, this long after its sound is back."""
+    return max(0, 23 - 0.23 * ms)
+
+
+def unfade(audio, loud, lost):
+    """The same sound without its fade. `lost(frame)`: what it has taken off there. Only that is given back, so the
+    music keeps its own ups and downs; but it doesn't become much louder than `loud`, what it was before."""
+    size = relay.RATE // 100
     samples = array("h", audio)
-    if rising:  # the quiet end last
-        samples = array("h", reversed(samples))
-    parts = [samples[max(0, end - size) : end] for end in range(len(samples), 0, -size)][::-1]
-    fit = []  # [level, how many parts], going down
-    for part in parts:
-        fit.append([loudness(part), 1])
-        while len(fit) > 1 and fit[-2][0] < fit[-1][0]:
-            level, count = fit.pop()
-            fit[-1] = [(fit[-1][0] * fit[-1][1] + level * count) / (fit[-1][1] + count), fit[-1][1] + count]
-    gains = [min(MOST, max(0, loud - level)) for level, count in fit for _ in range(count)]
-    middles = [max(0, len(samples) - size * (len(parts) - i) + size // 2) for i in range(len(parts))]
-    for i, (start, gain) in enumerate(zip([0, *middles], [gains[0], *gains])):
-        end, last = (middles[i], gains[i]) if i < len(middles) else (len(samples), gain)
+    count = len(samples) // 2
+    room = [loud + LOUDER - loudness(samples[2 * at : 2 * (at + size)]) for at in range(0, count, size)]
+    edges = [*range(0, count, size), count]
+    gains = [max(0, min(MOST, lost(at), *room[max(0, i - 1) : i + 1])) for i, at in enumerate(edges)]
+    for start, end, gain, last in zip(edges, edges[1:], gains, gains[1:]):
         factor, step = 10 ** (gain / 20), 10 ** ((last - gain) / 20 / max(1, end - start))
         if factor == step == 1:
             continue
-        for k in range(start, end):
+        for k in range(2 * start, 2 * end, 2):
             samples[k] = max(-32768, min(32767, round(samples[k] * factor)))
+            samples[k + 1] = max(-32768, min(32767, round(samples[k + 1] * factor)))
             factor *= step
-    return (array("h", reversed(samples)) if rising else samples).tobytes()
+    return samples.tobytes()
 
 
 def ramp(audio, frames, rising=False):
@@ -148,7 +158,7 @@ class Keep:
         self.fade = None  # the last moment of a sound that faded: (play time, sound)
         self.over = None  # the same once the source is back: when it is to be mixed
         self.normal = None  # how loud it was before it faded
-        self.rising = None  # the same once the source is back, until its first sound
+        self.rising = None  # once the source is back: (how loud it was, how many frames came), until its fade ends
         self.faded = []  # for the log
 
     def switch(self, on):
@@ -193,7 +203,7 @@ class Keep:
             self.forwarder.play(start, audio)
         if fade:  # what comes next is heard at its time: the sound kept ends sooner, so it starts later
             shift += ns(fade[1])
-            self.over, self.rising = (fade[0] + shift, fade[1]), normal
+            self.over, self.rising = (fade[0] + shift, fade[1]), (normal, 0)
         self.heard = faded if fade else [], bytearray(), b"".join(self.recent).rstrip(b"\0")
         self.forwarder.sound_until = time.monotonic_ns() + self.AHEAD_NS
         self.forwarder.send(relay.control_record(resume=shift))
@@ -208,7 +218,7 @@ class Keep:
         if sound or not self.since:
             self.recent.append(chunk)
         if self.rising is not None and sound:
-            chunk, self.rising = self.rise(chunk, self.rising), None
+            chunk = self.rise(chunk)
         if self.over:
             at, fade = self.over
             if start + ns(chunk) > at:
@@ -249,18 +259,22 @@ class Keep:
         before, cut = max([*loud, *(max(levels(chunk, relay.RATE)) for chunk in self.given)], default=0), len(audio)
         if loud and loud[-1] < before / self.FADED:
             self.normal, self.faded = loudness(b"".join(self.given) or audio), loud
-            audio = ramp(unfade(audio, self.normal), self.OVERLAP)
+            audio = ramp(unfade(audio, self.normal, lambda at: lost_out((len(audio) // relay.FRAME - at) * 1000 / relay.RATE)), self.OVERLAP)
             cut = max(0, len(audio) - self.OVERLAP * relay.FRAME)
             self.fade = first + ns(audio[:cut]), audio[cut:]
         if cut:
             self.give(first, audio[:cut])
 
-    def rise(self, chunk, normal):
-        """The first sound after the pause. The music may have become quieter: its end tells."""
-        silence = (len(chunk) - len(chunk.lstrip(b"\0"))) // relay.FRAME * relay.FRAME
-        sound = chunk[silence:]
-        normal = min(normal, loudness(sound[-self.OVERLAP * relay.FRAME :]) + 6)
-        return chunk[:silence] + ramp(unfade(sound, normal, True), self.OVERLAP // 2, True)
+    def rise(self, chunk):
+        """The first sound after the pause, which may begin anywhere in a chunk and go on in the next one."""
+        normal, done = self.rising
+        silence = 0 if done else (len(chunk) - len(chunk.lstrip(b"\0"))) // relay.FRAME * relay.FRAME
+        sound = unfade(chunk[silence:], normal, lambda at: lost_in((done + at) * 1000 / relay.RATE))
+        if not done:
+            sound = ramp(sound, self.OVERLAP // 2, True)
+        done += len(sound) // relay.FRAME
+        self.rising = (normal, done) if lost_in(done * 1000 / relay.RATE) else None
+        return chunk[:silence] + sound
 
     def listen(self, chunk):
         before, sound, last = self.heard
