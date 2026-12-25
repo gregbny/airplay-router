@@ -1,6 +1,7 @@
 /* Caldera announces the port it listens on, and can't be told another one: it asks for 32500, gets 32510, and
    believes it has what it asked for, so that front.py takes the calls.
-   It also tells its volume to the other Calderas by itself, in its messages SetNodeState: always 100, as its sound goes
+   It also tells its volume to the other Calderas by itself, in its messages SetState, at each new connection,
+   and SetNodeState: always 100, as its sound goes
    out whole. They must hear the speakers' one, which front.py keeps in LEVEL. " 30" takes the place of "100": the
    message keeps its length. */
 #define _GNU_SOURCE
@@ -54,7 +55,8 @@ int getsockname(int fd, struct sockaddr *address, socklen_t *length) {
 
 /* A copy of the message with the right volume, to free, or 0 when there is nothing to change. */
 static char *corrected(const void *data, size_t size) {
-    if (size < sizeof FULL || size > LONGEST || !memmem(data, size, "\"SetNodeState\"", 14))
+    if (size < sizeof FULL || size > LONGEST
+        || (!memmem(data, size, "\"SetNodeState\"", 14) && !memmem(data, size, "\"SetState\"", 10)))
         return 0;
     char *found = memmem(data, size, FULL, sizeof FULL - 1), level[3];
     int file = found ? open(LEVEL, O_RDONLY | O_CLOEXEC) : -1;

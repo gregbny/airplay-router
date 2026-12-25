@@ -2,6 +2,28 @@
 # Two real Calderas on one network, the router's and one like a Mac's: each must see the speakers' volume, whichever way it
 # was changed. tests/calderas.sh IMAGE CALDERA_IMAGE
 set -u
+OTHER=1.2.0-beta.34  # a Mac's version on 25 December 2026
+# First what port.c does to each message, whichever call sends it
+docker run --rm -e LD_PRELOAD=/app/port.so --entrypoint python3 "$2" -c '
+import os, socket
+os.makedirs("/run/caldera", exist_ok=True)
+a, b = socket.socketpair()
+calls = {"send": a.send, "write": lambda m: os.write(a.fileno(), m), "sendmsg": lambda m: a.sendmsg([b"head", m, b"tail"])}
+def heard(call, method, volume=100):
+    text = b"""{"data":{"volume":%d},"method":"%s"}""" % (volume, method.encode())
+    calls[call](text)
+    return b.recv(1000).replace(b"head", b"").replace(b"tail", b"") , text
+for level, wanted in ((" 11", b" 11"), ("  0", b"  0"), ("100", b"100"), ("", b"100")):
+    open("/run/caldera/level", "w").write(level)
+    for call in calls:
+        for method in ("SetState", "SetNodeState"):
+            got, text = heard(call, method)
+            assert got == text.replace(b"100", wanted), (level, call, method, got)
+        for method, volume in (("MeshUpdate", 100), ("SetState", 64)):
+            got, text = heard(call, method, volume)
+            assert got == text, got
+print("messages: the right volume in each")
+' || exit 1
 docker network create calderas >/dev/null
 trap 'docker rm -f c-router c-sender c-maison c-other >/dev/null 2>&1; docker network rm calderas >/dev/null 2>&1' EXIT
 docker run -d --name c-router --network calderas --cap-add SYS_NICE -e SENDER=c-sender -e DATA_DIR=/data "$1" >/dev/null
@@ -10,7 +32,7 @@ printf 'FROM %s\nRUN apt-get update -q && apt-get install -qy --no-install-recom
 for name in maison other; do
   [ $name = maison ] && router=c-router || router=127.0.0.1  # the other one has no router: nothing is changed in it
   docker run -d --name c-$name --network calderas --cap-add SYS_NICE --add-host plex.tv:127.0.0.1 --add-host clients.plex.tv:127.0.0.1 \
-    -e PLAYER_NAME=$name -e ROUTER=$router -v "$PWD/tests:/tests" --entrypoint sh calderas:test \
+    -e PLAYER_NAME=$name -e ROUTER=$router -e CALDERA_VERSION=$([ $name = other ] && echo $OTHER) -v "$PWD/tests:/tests" --entrypoint sh calderas:test \
     -c 'cp /tests/plex_music.py /plex_music.py; exec python3 /plex_music.py' >/dev/null
 done
 cat > /tmp/calderas.py <<'PYTHON'
@@ -65,6 +87,23 @@ expect(8, "a while later")
 subprocess.run(["docker", "restart", "c-other"], check=True, stdout=subprocess.DEVNULL)
 time.sleep(5)
 expect(8, "for one that comes back")
+def play():
+    """As the phone asks: a track, so that nothing below is only true of a silent player."""
+    values = "commandID=1&type=music&key=/library/metadata/1&containerKey=/playQueues/1%3Fown=1&offset=0&token=not-a-token&protocol=http" \
+             "&machineIdentifier=0123456789abcdef0123456789abcdef01234567&address=127.0.0.1&port=32400"
+    get("maison", f"32500/player/playback/playMedia?{values}", 5)
+
+play()
+time.sleep(5)
+expect(8, "while it plays")
+for away in (15, 40):  # as a Mac that sleeps: the link is lost, and made again
+    subprocess.run(["docker", "pause", "c-other"], check=True, stdout=subprocess.DEVNULL)
+    time.sleep(away)
+    subprocess.run(["docker", "unpause", "c-other"], check=True, stdout=subprocess.DEVNULL)
+    time.sleep(3)
+    for _ in range(5):
+        expect(8, f"after {away} s away")
+        time.sleep(1)
 finish()
 PYTHON
 python3 /tmp/calderas.py

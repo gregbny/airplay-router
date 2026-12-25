@@ -50,7 +50,7 @@ def install():
     version = os.environ.get("CALDERA_VERSION", "").strip() or TESTED
     if version == "latest":
         version = json.loads(fetch(f"{RELEASES}/latest/latest.json"))["version"]
-    if not re.fullmatch(r"\d+(\.\d+)+", version):
+    if not re.fullmatch(r"\d+(\.\d+)+(-beta\.\d+)?", version):
         raise ValueError(f"unexpected version: {version}")
     folder, temporary = DATA / f"app-{version}", DATA / "download"
     if not folder.exists():
