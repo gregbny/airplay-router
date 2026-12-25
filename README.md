@@ -115,7 +115,11 @@ with a real account.
 with its own IP address (template `airplay-router-caldera`). It downloads Caldera from its author at its first
 start, it is not in the image. In **Router address**, put the IP address of airplay-router. Then open the
 container's log: scan the QR code, or type the code on <https://plex.tv/link>. The player appears in the Plex
-apps that can choose one, such as Plexamp or Caldera on a phone. Not tested yet with a real account.
+apps that can choose one, such as Plexamp or Caldera on a phone.
+
+Its volume is the speakers' volume: the slider of the app moves them, and shows where they are when AirPlay or Spotify
+moved them. Caldera itself always plays at 100%, so nothing is lost in the sound. Both containers must be up to date. A
+volume changed on a speaker itself isn't followed.
 
 ## Films in 5.1: a trial
 

@@ -167,6 +167,41 @@ found = Listening(13).heard()
 steady(found)
 assert found["room"]["peaks"][0] > 3000 and abs(found["room"]["peaks"][0] - found["other"]["peaks"][0]) < 10, "not Caldera's level"
 
+print("One volume: Caldera's slider and the speakers'", flush=True)
+MESH = """
+import json, sys, urllib.request as u
+stream = u.urlopen('http://127.0.0.1:32500/:/eventsource/notifications/mesh', timeout=5)
+own = json.loads(next(l for l in stream if l.startswith(b'data:'))[5:])[0]
+routes = json.loads(next(l for l in stream if l.startswith(b'data:'))[5:])
+print(json.dumps([own['uuid'], own['volume'], [r['volume'] for r in routes if r['playerUuid'] == own['uuid']]]))
+"""
+
+
+def shown():
+    """What the phone shows, and Caldera's name for itself."""
+    uuid, volume, routes = json.loads(docker("caldera", "python3", "-c", MESH))
+    timeline = int(player("timeline/poll", wait=0).split(' volume="')[1].split('"')[0])
+    assert [volume] == routes == [timeline], (volume, routes, timeline)
+    return volume, uuid
+
+
+level, uuid = shown()
+print("  the phone shows", level, "and the speakers are at", speakers()["Room"]["volume"], flush=True)
+assert abs(level - speakers()["Room"]["volume"]) <= 1 and level < 60
+for order, values in (("setSinkVolume", {"sink": uuid, "volume": 38}), ("setParameters", {"volume": 12})):
+    listening = Listening(7)
+    player("playback/" + order, **values)
+    moved = time.monotonic()
+    wait("the speakers follow", lambda: all(abs(speakers()[name]["volume"] - values["volume"]) <= 1 for name in ("Room", "Other")), 5)
+    print(f"  after {(time.monotonic() - moved) * 1000:.0f} ms", flush=True)
+    assert shown()[0] == values["volume"]
+    heard = listening.heard()
+    assert all(abs(heard[name]["peaks"][0] - found[name]["peaks"][0]) < 30 for name in heard), "Caldera made its sound quieter by itself"
+discovered = docker("caldera", "python3", "-c", "import socket as s; c = s.socket(s.AF_INET, s.SOCK_DGRAM); c.settimeout(4); "
+                    "c.sendto(b'M-SEARCH * HTTP/1.1\\r\\n\\r\\n', ('127.0.0.1', 32412)); print(c.recv(2000).decode())")
+print(discovered, flush=True)
+assert "Port: 32500" in discovered, "the phone wouldn't find it"
+
 print("Its pause, longer than it keeps its output open", flush=True)
 listening = Listening(9)
 time.sleep(1)

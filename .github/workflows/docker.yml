@@ -25,6 +25,8 @@ jobs:
         timeout-minutes: 2
       - run: python3 tests/test_spotify.py
         timeout-minutes: 2
+      - run: python3 tests/test_caldera.py
+        timeout-minutes: 2
       - run: node tests/test_calibration.mjs
         timeout-minutes: 2
       - uses: docker/setup-buildx-action@v3

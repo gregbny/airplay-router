@@ -16,6 +16,9 @@ import urllib.request
 import xml.etree.ElementTree as ElementTree
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import front
 
 DATA = Path(os.environ.get("HOME", "/data"))
 PREFERENCES = DATA / ".config/caldera-music/preferences.json"
@@ -27,7 +30,7 @@ TESTED = "1.1.0"  # the version the tests play, and the archive they got
 TESTED_SHA256 = "4768226a8077bf01c37caf622fdc2f317b02018a95d5fc0b1f7867b41fda189f"
 PIPE_BYTES = 16384  # short, or a pause would be heard late
 ARTWORK_PORT = 32501
-# The volume belongs to the speakers: Caldera starts at 20% otherwise
+# The volume belongs to the speakers, see front.py: Caldera starts at 20% otherwise
 SETTINGS = {"audio.masterVolume": 100, "audio.sampleRate": 44100, "audio.channels": 2,
             "player.pauseFadeDuration": 0, "player.resumeFadeDuration": 0,  # the router joins both sides of a pause
             "audio.outputDeviceUid": "default", "companion.port": 32500, "companion.clientName": NAME}
@@ -63,9 +66,9 @@ def install():
     return folder
 
 
-def caldera(folder, *options, **more):
+def caldera(folder, *options, preload="", **more):
     return subprocess.Popen([str(folder / "bin/caldera-music"), *options], cwd=DATA, stdin=subprocess.DEVNULL,
-                            env={**os.environ, "LD_LIBRARY_PATH": str(folder / "lib")}, **more)
+                            env={**os.environ, "LD_LIBRARY_PATH": str(folder / "lib"), "LD_PRELOAD": preload}, **more)
 
 
 def token():
@@ -104,15 +107,20 @@ def forward(pipe):
 
 
 class Artwork(BaseHTTPRequestHandler):
-    """The pictures of the Plex server that plays: Caldera doesn't say with which token to get them."""
+    """For the router. The pictures of the Plex server that plays: Caldera doesn't say with which token to get them.
+    And the volume."""
 
+    volume = None
     PATH = re.compile(r"/library/metadata/\d+/(thumb|art)/\d+")
 
     def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/volume":
+            return self.tell_volume({name: int(value[0]) for name, value in parse_qs(url.query).items() if value[0].isdecimal()})
         try:
             if not self.PATH.fullmatch(self.path):
                 raise ValueError(self.path)
-            poll = urllib.request.Request("http://127.0.0.1:32500/player/timeline/poll?wait=0&commandID=1",
+            poll = urllib.request.Request(f"http://127.0.0.1:{front.INSIDE}/player/timeline/poll?wait=0&commandID=1",
                                           headers={"X-Plex-Client-Identifier": "airplay-router-artwork"})
             with urllib.request.urlopen(poll, timeout=2) as response:
                 line = next(t for t in ElementTree.fromstring(response.read()).iter("Timeline") if t.get("address"))
@@ -127,6 +135,18 @@ class Artwork(BaseHTTPRequestHandler):
                 body, kind = response.read(5_000_000), response.headers.get("Content-Type", "image/jpeg")
         except (OSError, ValueError, StopIteration, ElementTree.ParseError):
             return self.send_error(404)
+        self.answer(kind, body)
+
+    def tell_volume(self, values):
+        """`set`: the speakers have that one. `known`: answered once it is another one."""
+        if "set" in values:
+            self.volume.set(values["set"])
+            level = self.volume.level
+        else:
+            level = self.volume.wait(values.get("known"))
+        self.answer("application/json", json.dumps({"volume": level}).encode())
+
+    def answer(self, kind, body):
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
@@ -147,6 +167,7 @@ def main():
     pipe = os.open(PIPE, os.O_RDWR)  # read and write: never an end of file
     fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, PIPE_BYTES)
     threading.Thread(target=forward, args=(pipe,), daemon=True).start()
+    Artwork.volume = front.start(log)
     threading.Thread(target=ThreadingHTTPServer(("", ARTWORK_PORT), Artwork).serve_forever, daemon=True).start()
     process = None
 
@@ -171,7 +192,7 @@ def main():
                 log("signed in")
             process = caldera(folder, *[option for name, value in SETTINGS.items() for option in ("--set", f"{name}={value}")])
             process.wait()
-            process = caldera(folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+            process = caldera(folder, preload="/app/port.so", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             refused = False
             for line in process.stdout:
                 print(line, end="", flush=True)

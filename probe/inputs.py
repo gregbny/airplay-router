@@ -220,8 +220,9 @@ class Router:
 
     def volume(self, name, percent):
         with self.lock:
-            if name == self.active:
+            if name == self.active and percent != self.forwarder.volume:
                 self.forwarder.set_percent(percent)
+                self.share_volume()
 
     def share_volume(self):
         """A source that starts later starts at the volume of now, once it has settled."""
@@ -762,6 +763,7 @@ class Caldera(Remote):
     def start(self):
         super().start()
         threading.Thread(target=self.watch, daemon=True).start()
+        threading.Thread(target=self.watch_volume, daemon=True).start()
 
     def serve(self, connection, address):
         self.router.log("caldera", f"connected from {address}")
@@ -781,6 +783,34 @@ class Caldera(Remote):
         self.command += 1
         query = urllib.parse.urlencode({"commandID": self.command, "type": "music", **values})
         return ask(f"http://{self.address}:{self.PLAYER_PORT}/player/{path}?{query}", headers=self.HEADERS, timeout=2)
+
+    def ask_volume(self, **values):
+        """See caldera/front.py: Caldera's slider is the speakers' volume."""
+        return json.loads(ask(f"http://{self.address}:{self.ARTWORK_PORT}/volume?{urllib.parse.urlencode(values)}", timeout=15))["volume"]
+
+    def watch_volume(self):
+        known = None
+        while True:
+            if not self.address:
+                known = None
+                time.sleep(0.5)
+                continue
+            try:
+                if known is None and self.router.forwarder.volume is not None:  # it has just come: the speakers' one is right
+                    self.ask_volume(set=self.router.forwarder.volume)
+                known = self.volume = self.ask_volume(**({} if known is None else {"known": known}))
+                self.router.volume(self.name, known)
+            except Exception:  # an older container, or none any more
+                known = None
+                time.sleep(5)
+
+    def set_volume(self, percent):
+        self.volume = percent
+        try:
+            if self.address:
+                self.ask_volume(set=percent)
+        except Exception as error:
+            self.router.log("caldera", f"it can't be told the volume: {error!r}")
 
     def watch(self):
         failed = False
