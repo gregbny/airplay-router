@@ -19,8 +19,8 @@ with wave.open(sys.argv[1] + "/tone.wav", "wb") as f:
     f.writeframes(b"".join(struct.pack("<hh", *[int(3000 * math.sin(i * 0.06))] * 2) for i in range(44100 * 90)))
 PY
 docker network create losses-test >/dev/null
-# the sender isn't there: only its name matters, for the settings of a relay
-docker run -d --name probe --network losses-test --cap-add SYS_NICE -p 8091:8091 -e SENDER=nowhere -e PROBE_DROP=0.02 "$image" >/dev/null
+# no sender there: only the settings of a relay matter (a name would be looked for, 5 s each time)
+docker run -d --name probe --network losses-test --cap-add SYS_NICE -p 8091:8091 -e SENDER=127.0.0.1 -e PROBE_DROP=0.02 "$image" >/dev/null
 # it sends the sound 2 s before its play time, as a Mac does
 docker run -d --name owntone --network losses-test --cap-add SYS_NICE -p 3689:3689 -v "$work/media:/run/relay" -e ROLE=sender -e NAME=Source \
   --entrypoint sh "$image" -c 'sed -i -e "s/^BUFFER_MS = .*/BUFFER_MS = 2250/" -e "s/{{ .localhost. }}/{{ \"any\" }}/" /app/sender.py && exec tini -- python3 /app/app.py' >/dev/null
