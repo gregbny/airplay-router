@@ -55,6 +55,7 @@ BUFFER_MS = 1000
 class Sender:
     FILES = {**app.PAGE_FILES, "/calibration": ("calibration.html", "text/html"), "/calibration.mjs": ("calibration.mjs", "text/javascript"),
              "/sub": ("sub.html", "text/html"), "/microphone.py": ("microphone.py", "text/plain")}
+    STUCK_TIMES, STUCK_SECONDS = 4, 20  # OwnTone reads nothing: how often, in how long
 
     def __init__(self, data_dir):
         self.lock = threading.RLock()
@@ -78,6 +79,7 @@ class Sender:
         self.seen = set()  # every speaker found so far
         self.now = None  # what plays, as the receiver tells it
         self.told = None  # what OwnTone knows of it
+        self.stuck = []  # when it was last found not to read its pipe
         self.log = deque(maxlen=600)
         self.dropped = set()  # names of the speakers that closed their connection
         self.refused = {}  # name of a speaker that didn't connect: how many times
@@ -165,7 +167,14 @@ class Sender:
         return json.loads(answer) if answer else None
 
     def restart(self):
-        """OwnTone no longer reads its pipe: once stopped, it empties it and starts at the next audio."""
+        """OwnTone no longer reads its pipe: once stopped, it empties it and starts at the next audio. If that
+        doesn't help, the program itself is started again."""
+        now = time.monotonic()
+        self.stuck = [at for at in self.stuck if at > now - self.STUCK_SECONDS] + [now]
+        if len(self.stuck) >= self.STUCK_TIMES:
+            self.stuck = []
+            self.add_log("sender", "OwnTone still reads nothing: starting it again")
+            return self.kill()
         try:
             self.ask("/api/player/stop", "PUT")
         except (OSError, ValueError) as error:
@@ -670,4 +679,5 @@ def main():
     threading.Thread(target=sender.tell_titles, daemon=True).start()
     threading.Thread(target=sender.keep_choosing, daemon=True).start()
     services = app.Services(sender, [*app.Services.BUS, ("owntone", ["owntone", "-f", "-c", "/etc/owntone.conf"])])
+    sender.kill = lambda: services.processes["owntone"].kill()  # Services starts it again
     app.serve(sender, services, app.HERE / "sender.html")

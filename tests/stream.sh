@@ -230,6 +230,25 @@ wait("playback restarted", lambda: "restarting playback" in sender_log())
 assert sender_log().count(REFUSED) > refused, "the refusal was not tested"
 time.sleep(5)
 compare("after a stuck player", 14)
+
+def in_sender(code):
+    subprocess.run(["docker", "exec", "-d", "sender", "python3", "-c", code], check=True)
+
+FAILED = "Autostarting pipe '/run/relay/router.timed'"
+print("OwnTone can't start to play for a moment, as while it scans its library", flush=True)
+in_sender("import sqlite3, time; c = sqlite3.connect('/data/owntone/songs3.db', timeout=5); c.execute('BEGIN EXCLUSIVE'); time.sleep(5); c.execute('ROLLBACK')")
+time.sleep(1)
+in_sender("import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:3689/api/player/stop', method='PUT'))")
+wait("its start failed", lambda: any(FAILED in l and "failed" in l for l in sender_log().splitlines()), 8)
+time.sleep(10)
+compare("after a failed start", 14)
+assert "starting it again" not in sender_log()
+print("OwnTone is frozen", flush=True)
+in_sender("import os, signal, subprocess; os.kill(int(subprocess.check_output(['pidof', 'owntone'])), signal.SIGSTOP)")
+wait("it is started again", lambda: "OwnTone still reads nothing" in sender_log(), 25)
+wait("the speakers are back", lambda: (s := speakers()) and all(s[n]["selected"] for n in ("Room", "Refusing")), 30)
+time.sleep(15)
+compare("after OwnTone was started again", 14)
 offsets = {"Room": 150, "Refusing": -80}  # while they play, one buffered and one realtime
 for name, ms in offsets.items():
     ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "offset_ms": ms,

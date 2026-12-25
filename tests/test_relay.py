@@ -316,6 +316,16 @@ class SenderTest(unittest.TestCase):
 
         self.sender.ask = ask
 
+    def test_a_player_that_stays_stuck_is_started_again(self):
+        did = []
+        self.sender.ask, self.sender.kill = lambda path, method: did.append(path), lambda: did.append("kill")
+        for _ in range(5):
+            self.sender.restart()
+        self.assertEqual(did, ["/api/player/stop"] * 3 + ["kill", "/api/player/stop"])
+        self.sender.stuck = [time.monotonic() - 30] * 3
+        self.sender.restart()
+        self.assertEqual(did[-1], "/api/player/stop")
+
     def test_never_offers_its_own_input(self):
         self.assertEqual([s["name"] for s in self.sender.speakers()], ["Cuisine", "Salon"])
 

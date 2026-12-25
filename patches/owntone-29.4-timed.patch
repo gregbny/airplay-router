@@ -180,7 +180,7 @@ index cf0fee0..63d1cd4 100644
      {
        buffer_full_cb();
 diff --git a/src/inputs/pipe.c b/src/inputs/pipe.c
-index 83a0300..b7b3e04 100644
+index 83a0300..273aef6 100644
 --- a/src/inputs/pipe.c
 +++ b/src/inputs/pipe.c
 @@ -98,6 +98,11 @@ struct pipe
@@ -204,7 +204,39 @@ index 83a0300..b7b3e04 100644
    free(pipe->path);
    free(pipe);
  }
-@@ -1041,6 +1048,9 @@ setup(struct input_source *source)
+@@ -707,6 +714,15 @@ pipe_metadata_parse(enum pipe_metadata_msg *out_msg, struct pipe_metadata_prepar
+ /* ------------------------------ PIPE WATCHING ----------------------------- */
+ /*                                 Thread: pipe                               */
+ 
++// airplay-router: the event is gone once this has been called, and only comes back when a playback stops. If none
++// could start, for instance because the library is being scanned, nothing would ever play again.
++static void
++pipe_try_again(struct pipe *pipe)
++{
++  usleep(500000);
++  event_add(pipe->ev, NULL);
++}
++
+ // Some data arrived on a pipe we watch - let's autostart playback
+ static void
+ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
+@@ -724,6 +740,7 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
+   else if (ret < 0)
+     {
+       DPRINTF(E_LOG, L_PLAYER, "Pipe autostart of '%s' failed because state of player is unknown\n", pipe->path);
++      pipe_try_again(pipe);
+       return;
+     }
+ 
+@@ -735,6 +752,7 @@ pipe_read_cb(evutil_socket_t fd, short event, void *arg)
+   if (ret < 0)
+     {
+       DPRINTF(E_LOG, L_PLAYER, "Autostarting pipe '%s' (fd %d) failed\n", pipe->path, fd);
++      pipe_try_again(pipe);
+       return;
+     }
+ 
+@@ -1041,6 +1059,9 @@ setup(struct input_source *source)
  
    pipe->fd = fd;
    pipe->is_autostarted = (source->id == pipe_autostart_id);
@@ -214,7 +246,7 @@ index 83a0300..b7b3e04 100644
  
    worker_execute(pipe_metadata_watch_add, source->path, strlen(source->path) + 1, 0);
  
-@@ -1085,6 +1095,98 @@ stop(struct input_source *source)
+@@ -1085,6 +1106,98 @@ stop(struct input_source *source)
    return 0;
  }
  
@@ -313,7 +345,7 @@ index 83a0300..b7b3e04 100644
  static int
  play(struct input_source *source)
  {
-@@ -1092,6 +1194,9 @@ play(struct input_source *source)
+@@ -1092,6 +1205,9 @@ play(struct input_source *source)
    short flags;
    int ret;
  
@@ -323,7 +355,7 @@ index 83a0300..b7b3e04 100644
    ret = evbuffer_read(source->evbuf, pipe->fd, PIPE_READ_MAX);
    if ((ret == 0) && (pipe->is_autostarted))
      {
-@@ -1188,6 +1293,7 @@ struct input_definition input_pipe =
+@@ -1188,6 +1304,7 @@ struct input_definition input_pipe =
    .play = play,
    .stop = stop,
    .metadata_get = metadata_get,
@@ -825,7 +857,7 @@ index 8797f9c..542ca21 100644
  outputs_priority(struct output_device *device);
  
 diff --git a/src/outputs/airplay.c b/src/outputs/airplay.c
-index 4c4b6b5..82f552e 100644
+index 4c4b6b5..a0ec3ac 100644
 --- a/src/outputs/airplay.c
 +++ b/src/outputs/airplay.c
 @@ -24,6 +24,9 @@
