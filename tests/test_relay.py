@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "probe"))
 import relay
 import sender
+import sound
 
 
 def block(flags, play_time=0, audio=b""):
@@ -503,16 +504,44 @@ class SenderTest(unittest.TestCase):
         self.assertEqual(self.sender.channels, {})
 
     def test_a_speaker_may_have_a_part_in_films(self):
-        again = [("1", {"selected": False}), ("1", {"selected": True})]
+        again, front = [("1", {"selected": False}), ("1", {"selected": True})], {"voices": 0, "front": 0, "surround": None, "bass": None, "swapped": False}
         self.sender.change({"id": "1", "film": "front"})
         self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), (again, "0 1 1 0 0 1\n"))
         self.puts.clear()
-        self.sender.change({"id": "1", "film": "back_swapped"})  # at once
-        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text()), ([], "0 3 1 0 0 1\n"))
-        self.assertEqual(([s["film"] for s in self.sender.speakers()], sender.Sender(self.path).films), (["back_swapped", "stereo"], {"1": "back_swapped"}))
-        self.assertRaises(ValueError, self.sender.change, {"id": "1", "film": "../x", "level": 0})
+        own = {**front, "bass": 3.0, "swapped": True}
+        self.sender.change({"id": "1", "film": own})  # at once, and what goes there changes
+        self.assertEqual((self.puts, (sender.SOUND_DIR / "1").read_text(), self.sender.mixes[0]), ([], "0 1 1 0 0 1\n", {**own, "late": []}))
+        self.assertEqual(([s["film"] for s in self.sender.speakers()], sender.Sender(self.path).films), ([own, "stereo"], {"1": own}))
+        for wrong in ("../x", {}, {**front, "bass": 20}, {**front, "bass": "3"}, None):
+            self.assertRaises((ValueError, KeyError, TypeError), self.sender.change, {"id": "1", "film": wrong, "level": 0})
         self.sender.change({"id": "1", "film": "stereo"})
         self.assertFalse((sender.SOUND_DIR / "1").exists())
+        self.assertEqual(self.sender.mixes, [None] * 4)
+
+    def test_the_parts_of_a_film_are_told_to_the_receiver(self):
+        told = []
+        self.sender.receiver.connection, self.sender.receiver.answer = object(), lambda record: told.append(json.loads(record[relay.RECORD.size:])["mixes"])
+        self.sender.films = {str(i): sound.film("front") for i in range(1, 6)}
+        self.sender.films["6"], self.sender.chosen = sound.film("back"), {"5", "6"}
+        self.sender.write_sound()
+        self.assertEqual(sorted(self.sender.slots), ["1", "2", "5", "6"])  # the chosen ones first
+        places = {i: told[-1][slot - 1] for i, slot in self.sender.slots.items()}
+        self.assertEqual((places["1"], places["5"]["late"], places["6"]["late"]), (None, [], ["voices", "front"]))
+        slot = self.sender.slots["6"]
+        self.sender.choose("5", False)  # nobody else plays the front any more: no reason to be late
+        self.assertEqual((self.sender.slots["6"], told[-1][slot - 1]["late"]), (slot, []))
+        count = len(told)
+        self.sender.write_sound()
+        self.assertEqual(len(told), count)  # nothing new
+        self.sender.receiver.on_receiver()  # a receiver that has just come
+        self.assertEqual(told[-1], told[-2])
+
+    def test_older_settings_of_films(self):
+        (self.path / "sender.json").write_text(json.dumps({"fixed": [], "films": {"1": "back_swapped", "2": "stereo"}, "profiles": {
+            "Film": {"sound": False, "eq": [0] * 5, "speakers": {"1": {"film": "front"}, "2": {"film": "stereo"}, "3": {}}}}}))
+        again = sender.Sender(self.path)
+        self.assertEqual(again.films, {"1": {"voices": -10, "front": -10, "surround": 0, "bass": 0, "swapped": True}})
+        self.assertEqual([s.get("film") for s in again.profiles["Film"]["speakers"].values()], [sound.film("front"), "stereo", None])
 
     def test_levels_and_equalizer_wait_for_the_switch(self):
         files = lambda: sorted(p.name for p in sender.SOUND_DIR.iterdir())

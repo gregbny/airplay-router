@@ -233,7 +233,7 @@ class Listener:
         elif jumped:
             self.watched.follower.restart()
         w = self.watched
-        w.stage.evening, w.stage.bass = self.evening, self.bass
+        w.stage.evening, w.stage.bass, w.stage.mixes = self.evening, self.bass, self.mixes or w.stage.mixes
         said, out = w.push(stereo, start, session, self.replace)
         if out is not None:
             self.play(start, samples(out))
@@ -247,7 +247,7 @@ class Listener:
 
     def set(self, values):
         self.replace, self.evening = values.get("replace") is True, values.get("evening") is True
-        self.bass = float(values.get("bass") or 0)
+        self.bass, self.mixes = float(values.get("bass") or 0), values.get("mixes")
 
     def tell(self):
         if time.monotonic() - self.told > 5:

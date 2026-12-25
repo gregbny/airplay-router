@@ -58,7 +58,7 @@ def wait(what, check, seconds=60):
     raise SystemExit(f"timeout: {what}")
 
 PROBE, OWNTONE, SENDER = "http://localhost:8091", "http://localhost:3689", "http://localhost:8092"
-ROOMS = {"plain": "stereo", "front": "front", "back": "back"}
+ROOMS = {"plain": "stereo", "front": "front", "back": {"voices": None, "front": 0, "surround": -3, "bass": 2, "swapped": True}}  # one made to measure
 wait("web page", lambda: ask(PROBE + "/api/state"))
 found = wait("three rooms", lambda: [s for s in ask(SENDER + "/api/state")["speakers"] or [] if s["name"] in ROOMS][2:] and
              [s for s in ask(SENDER + "/api/state")["speakers"] if s["name"] in ROOMS])
@@ -89,7 +89,7 @@ ask(PROBE + "/api/inputs", "POST", {"replace": False})
 time.sleep(2)
 record("stereo", 4)
 subprocess.run(["docker", "run", "--rm", "--entrypoint", "python3", "-v", os.getcwd() + "/tests:/tests:ro", "-v", os.environ["WORK"] + ":/work",
-                os.environ["IMAGE"], "/tests/film_heard.py", "/work"], check=True)
+                os.environ["IMAGE"], "/tests/film_heard.py", "/work", "/app", *[m if type(m) is str else json.dumps(m) for m in (ROOMS["front"], ROOMS["back"])]], check=True)
 film = ask(PROBE + "/api/state")["films"]["films"][0]
 with urllib.request.urlopen(PROBE + "/report.txt", timeout=5) as response:
     report = response.read().decode()

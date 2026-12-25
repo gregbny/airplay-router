@@ -5,7 +5,8 @@ const T = {
     buffered:"Instant pause", refused:"refused by this speaker, normal mode in use",
     offset:"Delay (ms)", offsetName:"delay", offsetHelp:"Positive is later. Up to 25 ms of change is heard at once, beyond that the speaker reconnects.",
     channel:"Channel", both:"Stereo", left:"Left only", right:"Right only", swapped:"Left and right swapped", mono:"Mono (voices to the front)", ambience:"Ambience (without what is in the middle)",
-    film:"5.1 film", films:{ stereo:"Stereo, as usual", front:"In front (voices and front)", back:"Back (ambience and bass)", back_swapped:"Back, left and right swapped" },
+    film:"5.1 film", films:{ stereo:"Stereo, as usual", front:"In front, with the voices", back:"At the back, with the bass", centre:"The voices only", rest:"Everything but the voices", own:"Made to measure" },
+    parts:{ voices:"Voices (centre)", front:"Front left and right", surround:"Surrounds", bass:"Bass" }, partOff:"off", filmHelp:"In a film, heard after two seconds or so.", filmSwapped:"Left and right swapped in films",
     more:"Settings", off:"off", eq:"equalizer", level:"Level", bands:["Bass", "Low mids", "Mids", "High mids", "Treble"],
     save:"Save", saveAs:"Save the current settings", name:"Living room, film…", none_saved:"A profile keeps the chosen speakers and all their settings, delays included.", remove:"Delete the profile", playing:"Playing", idle:"Ready", starting:"Starting…", none:"No speaker found yet.",
     late:"late chunks", away:"not connected", others:"Other devices", offline:"The speakers' container doesn't answer." },
@@ -13,14 +14,19 @@ const T = {
     buffered:"Pause immédiate", refused:"refusée par cette enceinte, mode normal utilisé",
     offset:"Délai (ms)", offsetName:"délai", offsetHelp:"Positif : plus tard. Jusqu'à 25 ms de changement s'entendent aussitôt, au-delà l'enceinte se reconnecte.",
     channel:"Canal", both:"Stéréo", left:"Gauche seule", right:"Droite seule", swapped:"Gauche et droite inversées", mono:"Mono (voix en avant)", ambience:"Ambiance (sans ce qui est au centre)",
-    film:"Film 5.1", films:{ stereo:"Stéréo, comme d'habitude", front:"Devant (avec les voix)", back:"Arrière (avec les graves)", back_swapped:"Arrière, gauche et droite inversées" },
+    film:"Film 5.1", films:{ stereo:"Stéréo, comme d'habitude", front:"Devant, avec les voix", back:"Arrière, avec les graves", centre:"Les voix seules", rest:"Tout sauf les voix", own:"Sur mesure" },
+    parts:{ voices:"Voix (centre)", front:"Avant gauche et droite", surround:"Arrière (ambiance)", bass:"Graves" }, partOff:"coupé", filmHelp:"Pendant un film, s'entend au bout de deux secondes environ.", filmSwapped:"Gauche et droite inversées dans les films",
     more:"Réglages", off:"désactivé", eq:"égaliseur", level:"Niveau", bands:["Graves", "Bas-médiums", "Médiums", "Hauts-médiums", "Aigus"],
     save:"Enregistrer", saveAs:"Enregistrer les réglages actuels", name:"Salon, film…", none_saved:"Un profil garde les enceintes choisies et tous leurs réglages, délais compris.", remove:"Supprimer le profil", playing:"En lecture", idle:"Prêtes", starting:"Démarrage…", none:"Aucune enceinte trouvée pour l'instant.",
     late:"blocs en retard", away:"pas connectée", others:"Autres appareils", offline:"Le conteneur des enceintes ne répond pas." },
 };
+// What a speaker plays of a 5.1 film, in dB, null for not at all: starting points, then each part has its slider
+export const PARTS = ["voices", "front", "surround", "bass"], LOWEST = -24, HIGHEST = 6;
+const MIXES = { front:[0, 0, null, null], back:[-10, -10, 0, 0], centre:[0, null, null, null], rest:[null, 0, 0, 0] };
+const mixName = film => film == "stereo" ? "stereo" : Object.keys(MIXES).find(name => PARTS.every((k, i) => film[k] === MIXES[name][i])) || "own";
 const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang];
 const make = (tag, className = "", text = "") => { const e = document.createElement(tag); e.className = className; e.textContent = text; return e; };
-const dB = v => `${v > 0 ? "+" : ""}${Number(v).toLocaleString(lang)} dB`;
+export const dB = v => `${v > 0 ? "+" : ""}${Number(v).toLocaleString(lang)} dB`;
 
 // `at`: where to put each part: status, list, profiles, sound (a checkbox) and eq. `onState`: called with each state, null without an answer
 export function mount(at, { base = "", onState = () => {} } = {}) {
@@ -56,6 +62,23 @@ export function mount(at, { base = "", onState = () => {} } = {}) {
     label.append(make("span", "", text), input, out);
     return [label, input];
   }
+  // One part of a film: the slider's end is "off"
+  function part(name, film, key, send) {
+    const show = v => Number(v) < LOWEST ? t.partOff : dB(v), [row, input] = slider(t.parts[name], film[name] ?? LOWEST - 1, LOWEST - 1, HIGHEST, key, send), out = row.lastChild;
+    input.step = 1; input.value = film[name] ?? LOWEST - 1; out.textContent = show(input.value);
+    input.addEventListener("input", () => out.textContent = show(input.value));
+    return [row, () => Number(input.value) < LOWEST ? null : Number(input.value)];
+  }
+  function filmParts(s, set) {
+    const names = Object.keys(t.films).filter(name => name != "own" || mixName(s.film) == "own");
+    const select = choice(t.film, names.map(name => [name, t.films[name]]), mixName(s.film), name => name != "own" &&
+      set({ film:name == "stereo" ? name : { ...Object.fromEntries(PARTS.map((k, i) => [k, MIXES[name][i]])), swapped:s.film.swapped === true } }));
+    if (s.film == "stereo") return [select];
+    const [swapped, box] = field("checkbox", t.filmSwapped), values = {}, send = () => set({ film:{ ...Object.fromEntries(PARTS.map(k => [k, values[k]()])), swapped:box.checked } });
+    box.checked = s.film.swapped; box.onchange = send;
+    const rows = PARTS.map(name => { const [row, value] = part(name, s.film, "film" + s.id, send); values[name] = value; return row; });
+    return [select, ...rows, make("small", "soft", t.filmHelp), swapped];
+  }
   function equalizer(eq, key, send) {
     const inputs = [];
     return t.bands.map((name, i) => {
@@ -68,7 +91,7 @@ export function mount(at, { base = "", onState = () => {} } = {}) {
     const div = make("div", "speaker"), [name, on] = field("checkbox", s.name), more = make("details"), set = value => change({ id:s.id, ...value });
     name.className = "name"; on.checked = s.chosen; on.onchange = () => set({ selected:on.checked });
     // What is set, without opening the settings
-    const told = [s.channel != "both" && t[s.channel], s.film != "stereo" && t.films[s.film], s.offset_ms && `${t.offsetName} ${s.offset_ms.toLocaleString(lang)} ms`,
+    const told = [s.channel != "both" && t[s.channel], s.film != "stereo" && `${t.film} : ${t.films[mixName(s.film)].toLowerCase()}`, s.offset_ms && `${t.offsetName} ${s.offset_ms.toLocaleString(lang)} ms`,
       s.level && `${dB(s.level)}${sound ? "" : ` (${t.off})`}`, s.eq.some(x => x) && `${t.eq}${sound ? "" : ` (${t.off})`}`].filter(Boolean).join(" · ");
     more.open = open.has(s.id); more.ontoggle = () => more.open ? open.add(s.id) : open.delete(s.id);
     const summary = make("summary", "soft", told || t.more);
@@ -80,7 +103,7 @@ export function mount(at, { base = "", onState = () => {} } = {}) {
     f.checked = s.follow; f.onchange = () => set({ follow:f.checked });
     b.checked = s.buffered; b.onchange = () => set({ buffered:b.checked });
     more.append(summary, choice(t.channel, ["both", "left", "right", "swapped", "mono", "ambience"].map(v => [v, t[v]]), s.channel, channel => set({ channel })),
-      choice(t.film, Object.entries(t.films), s.film, film => set({ film })), offset, follow, buffered);
+      ...filmParts(s, set), offset, follow, buffered);
     if (sound) more.append(slider(t.level, s.level, -24, 0, "level" + s.id, level => set({ level }))[0], ...equalizer(s.eq, "eq" + s.id, eq => set({ eq })));
     div.append(name, more);
     return div;

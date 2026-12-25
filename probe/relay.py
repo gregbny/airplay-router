@@ -35,7 +35,8 @@ MAX_BLOCK = 1 << 20
 
 RECORD = struct.Struct("=4sIq")  # magic, length, time (0 for a control record)
 AUDIO, CONTROL = b"ARTR", b"ARTC"
-FILM = b"ARTF"  # what to play instead of the audio with the same time, see ring.py
+FILM = b"ARTM"  # what to play instead of the audio with the same time, see ring.py
+OLD_FILM = b"ARTF"  # from a receiver that hasn't been updated: in another shape
 RELAY_PORT = 8092
 
 
@@ -230,6 +231,7 @@ class Forwarder:
         self.sound_until = 0  # play time of the last sound sent
         self.source_until = 0  # the same for the last one received
         self.on_command = lambda command: None  # a button of a speaker
+        self.on_mixes = lambda mixes: None  # what the speakers play of a film
         self.ear = None  # also gets the audio, see ear.py
         self.resume = resume.Resume(log)
         self.router = None  # when there are other sources than AirPlay, see inputs.py
@@ -396,8 +398,11 @@ class Forwarder:
                     if len(data) < RECORD.size + length:
                         break
                     body, data = data[RECORD.size : RECORD.size + length], data[RECORD.size + length :]
-                    if command := json.loads(body).get("command"):
+                    values = json.loads(body)
+                    if command := values.get("command"):
                         self.on_command(command)
+                    if "mixes" in values:
+                        self.on_mixes(values["mixes"])
         except (OSError, ValueError) as error:
             if self.connection is connection:
                 self.log("relay", f"the speakers' buttons are lost: {error}")
@@ -447,6 +452,7 @@ class Receiver:
         self.written = self.late = 0
         self.lead_ms = None
         self.ring = None  # see ring.py
+        self.on_receiver = lambda: None  # one has connected
         # where the last audio went: its own time, its frames, those left out at its start, the frame doubled or left out
         # (see stretch), the place in the ring of the first one written
         self.pieces = deque(maxlen=40)
@@ -470,6 +476,7 @@ class Receiver:
                 try:
                     with connection, connection.makefile("rb") as stream:
                         self.connection = connection
+                        self.on_receiver()
                         self.serve(stream)
                 except (OSError, ValueError) as error:
                     self.log("relay", f"connection dropped: {error}")
@@ -486,7 +493,7 @@ class Receiver:
     def serve(self, stream):
         while len(header := stream.read(RECORD.size)) == RECORD.size:
             magic, length, play_time = RECORD.unpack(header)
-            if magic not in (AUDIO, CONTROL, FILM) or length > MAX_BLOCK:
+            if magic not in (AUDIO, CONTROL, FILM, OLD_FILM) or length > MAX_BLOCK:
                 raise ValueError("not a relay stream")
             body = stream.read(length)
             if len(body) < length:
@@ -496,7 +503,7 @@ class Receiver:
                     self.audio(play_time, body)
             elif magic == FILM:
                 self.film(play_time, body)
-            else:
+            elif magic == CONTROL:
                 values = json.loads(body)
                 self.come_and_go(values)
                 self.on_control(values)

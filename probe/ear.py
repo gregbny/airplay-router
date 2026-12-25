@@ -31,7 +31,7 @@ class Ear:
         self.status = "idle"
         self.films = []  # numbers of each film, see listener.Watched
         self.runs = 0
-        self.settings = {"replace": False, "evening": False, "bass": 0}
+        self.settings = {"replace": False, "evening": False, "bass": 0, "mixes": None}  # no mixes: a sender that hasn't told them
         self.play = lambda start, sound: None  # what the speakers get instead of the stereo, see stage.py
         self.new_settings = False
 
@@ -113,7 +113,7 @@ class Ear:
             while len(head := stream.read(relay.RECORD.size)) == relay.RECORD.size:
                 _, length, start = relay.RECORD.unpack(head)
                 sound = stream.read(length)
-                if self.on and self.settings["replace"] and len(sound) == length:
+                if self.on and self.settings["replace"] and self.settings["mixes"] and len(sound) == length:
                     self.play(start, sound)
 
     def take(self, said, run):

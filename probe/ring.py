@@ -1,7 +1,7 @@
 """Where the sender's container leaves the sound of a film for OwnTone, which reads it at the time of the stereo it
 replaces: see film_apply() in patches/. What isn't there in time isn't missed, the stereo is played.
 
-Four channels: the speakers in front, then those at the back. A frame's place is its time, in frames.
+Eight channels: left and right for each of the sound.SLOTS speakers that have a part in it. A frame's place is its time, in frames.
 """
 
 import mmap
@@ -9,7 +9,7 @@ import os
 import struct
 
 RATE = 44100
-FRAME = 8  # bytes: 16 bits, 4 channels
+FRAME = 16  # bytes: 16 bits, 8 channels
 SIZE = 1 << 18  # frames, about 6 s
 SPANS = struct.Struct("=4q")  # two spans of frames that are there
 INDEX = 8  # after a version and the size: two indexes, the version's last bit tells which one is good

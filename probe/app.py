@@ -861,6 +861,7 @@ def main():
     write_receiver_config(probe.name, probe.model)
     if probe.forwarder:
         probe.forwarder.ear = probe.ear
+        probe.forwarder.on_mixes = lambda mixes: probe.ear.set(mixes=mixes)
         probe.ear.play = lambda start, sound: probe.forwarder.send(relay.film_record(start, sound))
         probe.ear.start()
         probe.tell_ear()

@@ -65,7 +65,9 @@ class Sender:
         self.fixed = set()  # speakers whose volume something else drives, e.g. wiim-volsync
         self.buffered = set()  # speakers that can be silenced at once, see patches/
         self.channels = {}  # id: one of sound.CHANNELS, for speakers that don't get stereo
-        self.films = {}  # id: one of sound.FILMS, for speakers that don't play the stereo during a film
+        self.films = {}  # id: see sound.MIXES, for speakers that don't play the stereo during a film
+        self.slots = {}  # id: its place in what the receiver makes of the film
+        self.mixes = None  # the last ones told to the receiver
         self.sound = False  # the levels and equalizers are applied
         self.eq = sound.FLAT  # for all the speakers
         self.levels = {}  # id: dB
@@ -94,13 +96,17 @@ class Sender:
             self.virtual = saved.get("virtual")
             self.buffered = {str(i) for i in saved.get("buffered", []) if str(i).isdigit()}
             self.channels = {i: c for i, c in dict(saved.get("channels", {})).items() if i.isdigit() and c in sound.CHANNELS}
-            self.films = {i: f for i, f in dict(saved.get("films", {})).items() if i.isdigit() and f in sound.FILMS}
+            self.films = {i: sound.film(f) for i, f in dict(saved.get("films", {})).items() if i.isdigit() and f != "stereo"}
             self.sound = saved.get("sound") is True
             self.eq = sound.gains(saved.get("eq", sound.FLAT))
             self.levels = {i: self.level(v) for i, v in saved.get("levels", {}).items() if i.isdigit()}
             self.eqs = {i: sound.gains(v) for i, v in saved.get("eqs", {}).items() if i.isdigit()}
             self.offsets = {i: self.offset(v) for i, v in saved.get("offsets", {}).items() if i.isdigit()}
             self.profiles = dict(saved.get("profiles", {}))
+            for profile in self.profiles.values():
+                for settings in profile["speakers"].values():
+                    if "film" in settings:
+                        settings["film"] = sound.film(settings["film"])
         except FileNotFoundError:
             pass
         except (ValueError, KeyError, TypeError) as error:
@@ -110,6 +116,7 @@ class Sender:
         BUFFERED_DIR.mkdir(parents=True, exist_ok=True)
         for speaker in self.buffered:
             (BUFFERED_DIR / speaker).touch()
+        self.receiver.on_receiver = self.tell_mixes
         try:
             self.receiver.ring = ring.Ring(FILM_FILE)
         except OSError as error:
@@ -189,6 +196,7 @@ class Sender:
         with self.lock:
             if self.learning and (more := {s["id"] for s in speakers if s["selected"]} - self.chosen - self.brought.keys()):
                 self.chosen |= more
+                self.write_sound()
                 self.save()
             for s in speakers:
                 s["chosen"] = s["id"] in self.chosen
@@ -202,6 +210,7 @@ class Sender:
         with self.lock:
             (self.chosen.add if wanted else self.chosen.discard)(speaker)
             self.brought.pop(speaker, None)
+            self.write_sound()  # who plays what in a film
             if not wanted:
                 self.brought[speaker] = 0  # not learned again from OwnTone, which hasn't unticked it yet
 
@@ -240,13 +249,33 @@ class Sender:
             raise ValueError("offset")
         return round(float(value), 2)
 
+    def share_films(self):
+        """Gives each speaker its place in the film's sound, and tells the receiver what goes there. Needs the lock."""
+        wanted = sorted(self.films, key=lambda i: (i not in self.chosen, i not in self.slots, i))[:sound.SLOTS]
+        self.slots = {i: slot for i, slot in self.slots.items() if i in wanted}
+        free = [slot for slot in range(1, sound.SLOTS + 1) if slot not in self.slots.values()]
+        for i in wanted:
+            if i not in self.slots:
+                self.slots[i] = free.pop(0)
+        heard = [i for i in wanted if i in self.chosen] or wanted  # one that is silent doesn't make the others late
+        places = {slot: i for i, slot in self.slots.items() if i in heard}
+        mixes = sound.in_step([self.films[places[slot]] if slot in places else None for slot in range(1, sound.SLOTS + 1)])
+        if mixes != self.mixes:
+            self.mixes = mixes
+            self.tell_mixes()
+
+    def tell_mixes(self):
+        if self.mixes and self.receiver.connection:
+            self.receiver.answer(relay.control_record(mixes=self.mixes))
+
     def write_sound(self):
         """Returns the speakers that must connect again: those that got the sound as it came. The
         others follow at once. When it is on every speaker has its file, so nothing reconnects later."""
         with self.lock:
+            self.share_films()
             special = set(self.channels) | set(self.offsets) | set(self.films)
             everyone = self.seen | special | set(self.levels) | set(self.eqs)
-            wanted = {i: {"delay": self.offsets.get(i, 0), "channel": self.channels.get(i, "both"), "film": self.films.get(i, "stereo"),
+            wanted = {i: {"delay": self.offsets.get(i, 0), "channel": self.channels.get(i, "both"), "film": self.slots.get(i, 0),
                           "level": self.levels.get(i, 0) if self.sound else 0,
                           "eq": self.eqs.get(i, sound.FLAT) if self.sound else sound.FLAT}
                       for i in (everyone if self.sound else special)}
@@ -516,12 +545,12 @@ class Sender:
                 (BUFFERED_DIR / speaker).unlink(missing_ok=True)
             self.save()
             reconnect = True
-        if values.get("channel") in sound.CHANNELS or values.get("film") in sound.FILMS or {"level", "eq", "offset_ms"} & set(values):
+        if values.get("channel") in sound.CHANNELS or {"film", "level", "eq", "offset_ms"} & set(values):
             level = self.level(values["level"]) if "level" in values else self.levels.get(speaker, 0)
             eq = sound.gains(values["eq"]) if "eq" in values else self.eqs.get(speaker, sound.FLAT)
             channel = values.get("channel", self.channels.get(speaker, "both"))
-            film = values.get("film", self.films.get(speaker, "stereo"))
-            if channel not in sound.CHANNELS or film not in sound.FILMS:
+            film = sound.film(values["film"]) if "film" in values else self.films.get(speaker, "stereo")
+            if channel not in sound.CHANNELS:
                 raise ValueError("channel")
             with self.lock:
                 for settings, value, neutral in ((self.levels, level, 0), (self.eqs, eq, sound.FLAT), (self.channels, channel, "both"), (self.films, film, "stereo"),

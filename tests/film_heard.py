@@ -1,12 +1,14 @@
 """For films.sh: what the three speakers played against what the film's mix must be. python3 film_heard.py <folder>
 The one that gets the stereo says which moment of the film it was."""
 
+import json
 import subprocess
 import sys
 
 import numpy as np
 
 sys.path[:0] = [sys.argv[2] if len(sys.argv) > 2 else "/app"]
+import sound as settings  # noqa: E402
 from stage import RATE, Stage  # noqa: E402
 from surround import DOWNMIX, correlate, sharpen  # noqa: E402
 
@@ -46,13 +48,14 @@ print(f"at {at / RATE:.3f} s of the film, volume {gain:.3f}", flush=True)
 before = min(at, 5 * CHUNK)
 stage, parts = Stage(), []
 stage.there = 1.0
+stage.mixes = settings.in_step([settings.film(json.loads(m) if m.startswith("{") else m) for m in sys.argv[3:5]] + [None] * 2)
 for i in range(at - before, at + len(plain), CHUNK):
     six = film[i : i + CHUNK] * gain
     parts.append(stage.push(six[:, :2], six, np.ones(len(six)), gain))
 wanted = np.concatenate(parts)[before:]
 # the mix appears slowly in here, not there: compare after that
 results = {"plain": compare("plain", plain, gain * stereo[at : at + len(plain)]), "front": compare("front", front[RATE:], wanted[RATE:, :2]),
-           "back": compare("back", back[RATE:], wanted[RATE:, 2:])}
+           "back": compare("back", back[RATE:], wanted[RATE:, 2:4])}
 for name in ("front", "back"):
     for (lag, _, _), (reference, _, _) in zip(results[name], results["plain"][1:]):
         assert abs(lag - reference) <= 4, f"{name}: not in step with the stereo"

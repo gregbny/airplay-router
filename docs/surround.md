@@ -44,26 +44,31 @@ film and counts. In the report, for each film:
 
 ## Who plays what (`probe/stage.py`)
 
-| Channel | In front | Back |
-|---|---|---|
-| Front left and right | full, above 100 Hz | -10 dB, 10 ms later |
-| Centre | full, above 100 Hz | -10 dB, 10 ms later |
-| Surrounds | no | full, 10 ms later |
-| Bass of all the channels, and the bass channel | no | yes, in step with the front |
+A speaker that has a part in the films plays its own mix of four parts, each at its level: the voices (centre), the front
+left and right, the surrounds, all above 100 Hz, and the bass of all the channels with the bass channel. Two starting points:
 
-The ear gives the place of what comes first: the voices stay near the picture. At the back, what goes above the voices is
-held back: from 3 dB on, by half, 6 dB at most. In the evening, from 0 dB on, by three quarters, 12 dB at most, and the bass is
+| Part | In front | At the back |
+|---|---|---|
+| Front left and right | full | -10 dB |
+| Voices | full | -10 dB |
+| Surrounds | no | full |
+| Bass | no | full |
+
+The ear gives the place of what comes first, so the voices stay near the picture: a speaker that plays the voices or the front
+more than 3 dB below another one plays them 10 ms later. So do the surrounds, always. The bass is in step with the front.
+What goes above the voices is held back, but for the front of a speaker that has the voices too:
+from 3 dB on, by half, 6 dB at most. In the evening, from 0 dB on, by three quarters, 12 dB at most, and the bass is
 6 dB lower. The level of the voices is measured in the centre channel. The film appears in 1.5 s, and leaves in 50 ms when what is received differs.
 
 ## In step with the stereo (`probe/ring.py`)
 
-The stereo takes the same way as always. The film's two mixes follow it, a few ms later, with the same play times.
+The stereo takes the same way as always. The film's mixes, four at most, follow it, a few ms later, with the same play times.
 The sender's container puts them in a memory shared with OwnTone, exactly where the stereo of the same moment went, frames added or left out
 for the clock's drift included. OwnTone (`film_apply()` in the patch) reads its speaker's part there when it makes each
 packet, about 1 s before it is heard. It looks 20 ms ahead: if the film stops there, it goes back to the stereo without a click.
 Channel, level, equalizer and delay of the speaker come after, as for the stereo.
 
-`tests/films.sh` plays a made-up film to three speakers: stereo, front and back. All are within two frames of each other, and
+`tests/films.sh` plays a made-up film to three speakers: stereo, front, and one with its own levels. All are within two frames of each other, and
 play the wanted mix.
 
 Not known: real rooms, and whether the server always answers within the 150 ms or so that remain. On the speakers' page's report, `film`

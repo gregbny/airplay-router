@@ -16,8 +16,13 @@ CHANNELS = {
     "mono": (0.5, 0.5, 0.5, 0.5),  # what is in the middle, voices often are, comes out the strongest
     "ambience": (0.5, -0.5, -0.5, 0.5),  # without what is in the middle
 }
-# What it plays while a film is recognised, see stage.py
-FILMS = ("stereo", "front", "back", "back_swapped")
+# What it plays while a film is recognised, in dB, None for not at all, see stage.py. "stereo": as usual
+PARTS = ("voices", "front", "surround", "bass")
+MIXES = {name: {**dict(zip(PARTS, levels)), "swapped": name.endswith("swapped")} for name, levels in {
+    "front": (0, 0, None, None), "back": (-10, -10, 0, 0), "back_swapped": (-10, -10, 0, 0)}.items()}
+SLOTS = 4  # how many speakers can have a part of their own
+MAX_PART, MIN_PART = 6, -24
+IN_STEP = 3  # dB: below the loudest speaker by more than this, the voices or the front come later
 BANDS = (("lowshelf", 80), ("peak", 250), ("peak", 1000), ("peak", 4000), ("highshelf", 10000))
 MAX_GAIN = 12
 MIN_LEVEL = -24
@@ -57,8 +62,25 @@ def peak(coefficients):
     return max(response(coefficients, 20 * 1000 ** (i / 199)) for i in range(200))
 
 
+def film(value):
+    """A part in the films, from the page or from a file, checked. By name in older files."""
+    if value == "stereo":
+        return value
+    value = MIXES.get(value) if isinstance(value, str) else value
+    levels = {k: value[k] for k in PARTS}
+    if not all(v is None or type(v) in (int, float) and MIN_PART <= v <= MAX_PART for v in levels.values()):
+        raise ValueError("film")
+    return {**levels, "swapped": value.get("swapped") is True}
+
+
+def in_step(mixes):
+    """With what comes later in each one: the ear gives the place of a sound to what comes first."""
+    loudest = {k: max((m[k] for m in mixes if m and m[k] is not None), default=0) for k in ("voices", "front")}
+    return [m and {**m, "late": [k for k in loudest if m[k] is not None and m[k] < loudest[k] - IN_STEP]} for m in mixes]
+
+
 def plan(speakers, eq=FLAT):
-    """{id: {delay in ms, film, channel, level, eq}} -> {id: text of its file}. What would clip lowers all the speakers
+    """{id: {delay in ms, film (0 for the stereo, else its place in the ring), channel, level, eq}} -> {id: text of its file}. What would clip lowers all the speakers
     alike, so that they keep their balance."""
     chains = {i: filters(s["eq"], eq) for i, s in speakers.items()}
     over = max([0, *(peak(chains[i]) + s["level"] for i, s in speakers.items() if chains[i])])
@@ -66,7 +88,7 @@ def plan(speakers, eq=FLAT):
     for i, s in speakers.items():
         scale = 10 ** ((s["level"] - over) / 20)
         rows = [[x * scale for x in CHANNELS[s["channel"]]], *chains[i]]
-        files[i] = f"{round(s['delay'] * RATE / 1000)} {FILMS.index(s['film'])} " + "".join(" ".join(f"{x:.12g}" for x in row) + "\n" for row in rows)
+        files[i] = f"{round(s['delay'] * RATE / 1000)} {s['film']} " + "".join(" ".join(f"{x:.12g}" for x in row) + "\n" for row in rows)
     return files
 
 

@@ -1,18 +1,19 @@
-"""What the speakers play during a film whose 5.1 was found: two stereo sounds, for the speakers in front and for those at
-the back or at the sides.
+"""What the speakers play during a film whose 5.1 was found: a stereo sound for each one that has a part in it, made of the
+voices, the front left and right, the surrounds and the bass of all the channels, each at its level. See sound.MIXES.
 
-In front: front left and right, and the voices, without the bass.
-At the back: the surrounds and a little of the front, slightly later so that the ear stays with the picture, and the bass of
-all the channels, in step with the front. These loud parts are held back when they go above the voices.
+The surrounds come slightly later, so that the ear stays with the picture, and so do the voices and the front where another
+speaker plays them louder. The bass is in step with the front. The loud parts are held back when they go above the voices,
+but not the front of a speaker that has the voices too.
 """
 
 import numpy as np
+
+from sound import MIXES, SLOTS, in_step
 
 RATE = 44100
 CROSSOVER = 100  # Hz
 TAPS = 4096  # the filters are over long before that
 LATE = RATE // 100  # the ear gives the place of what comes first
-SPILL = 10 ** (-10 / 20)  # the front, at the back
 CENTRE = 0.707  # in each of two speakers
 LFE = 10 ** (10 / 20) / 2  # films have it 10 dB lower than it must be heard, and two speakers play it
 APPEAR = 1.5 * RATE  # from the stereo to the film
@@ -83,7 +84,7 @@ class Voices:
 
 
 class Press:
-    """Holds back what is much louder than the voices, and what is too loud for the 16 bits."""
+    """Holds back what is much louder than the voices."""
 
     DOWN, UP = 0.005, 0.3  # seconds
 
@@ -91,11 +92,11 @@ class Press:
         self.loud, self.gain = 0.0, 0.0  # of the last block
 
     def push(self, x, voices, over, ratio, most):
+        """How much, for each frame, in dB."""
         n = len(x)
         starts = np.arange(0, n, BLOCK)
         lengths = np.diff(np.append(starts, n))
         energy = np.add.reduceat(x**2, starts).max(1) / lengths
-        ceiling = -20 * np.log10(np.maximum(1, np.maximum.reduceat(np.abs(x).max(1), starts) / 0.98))
         gains = np.empty(len(starts) + 1)
         gains[0] = self.gain
         for i, (e, length) in enumerate(zip(energy, lengths)):
@@ -105,23 +106,59 @@ class Press:
             wanted = -min(most, max(0.0, above) * (1 - 1 / ratio))
             self.gain += (wanted - self.gain) * min(1, step / (self.DOWN if wanted < self.gain else self.UP))
             gains[i + 1] = self.gain
-        smooth = np.interp(np.arange(n), np.append(starts, n - 1), gains)
-        # the peaks: 3 blocks around each one
-        ceiling = np.minimum.reduce([ceiling, np.append(ceiling[1:], 0), np.append(0, ceiling[:-1])])
-        return x * 10 ** ((smooth + np.minimum(0, np.interp(np.arange(n), starts + BLOCK / 2, ceiling)))[:, None] / 20)
+        return np.interp(np.arange(n), np.append(starts, n - 1), gains)
+
+
+def ceiling(x):
+    """What is too loud for the 16 bits, 3 blocks around each peak. In dB for each frame."""
+    starts = np.arange(0, len(x), BLOCK)
+    peaks = -20 * np.log10(np.maximum(1, np.maximum.reduceat(np.abs(x).max(1), starts) / 0.98))
+    peaks = np.minimum.reduce([peaks, np.append(peaks[1:], 0), np.append(0, peaks[:-1])])
+    return np.minimum(0, np.interp(np.arange(len(x)), starts + BLOCK / 2, peaks))
+
+
+class Mix:
+    """What one speaker plays of it."""
+
+    def __init__(self):
+        self.press = Press()
+        self.gains = None  # of the last chunk
+
+    @staticmethod
+    def levels(mix):
+        """voices and front in step, then late, surrounds, bass; and how much of them is held back."""
+        v, f, s, b = (0 if mix[k] is None else 10 ** (mix[k] / 20) for k in ("voices", "front", "surround", "bass"))
+        late = mix.get("late", ())
+        voices, front = "voices" in late, "front" in late
+        held = 0 if v and not voices else 1  # the front goes with the voices
+        return np.array([v * (not voices), f * (not front) * (1 - held), f * (not front) * held, v * voices, f * front, s, b])
+
+    def push(self, mix, parts, voices, limits):
+        """`parts`: stereo sounds: voices, front, late voices, late front, surrounds, bass."""
+        gains = self.levels(mix)
+        ramp = np.linspace(gains if self.gains is None else self.gains, gains, len(parts[0]))[:, :, None]
+        self.gains = gains
+        centre, front, late_centre, late_front, sides, bass = parts
+        free = ramp[:, 0] * centre + ramp[:, 1] * front
+        held = ramp[:, 2] * front + ramp[:, 3] * late_centre + ramp[:, 4] * late_front + ramp[:, 5] * sides + ramp[:, 6] * bass
+        out = free + held * 10 ** (self.press.push(held, voices, *limits)[:, None] / 20)
+        out = out * 10 ** (ceiling(out)[:, None] / 20)
+        return out[:, ::-1] if mix.get("swapped") else out
 
 
 class Stage:
-    """push(stereo, six, share, gain) -> front left, front right, back left, back right, or None when the stereo is all there is."""
+    """push(stereo, six, share, gain) -> left and right of each of the SLOTS mixes, or None when the stereo is all there is.
+    A place without a mix has the stereo: a speaker that comes there plays it until its mix is there."""
 
     def __init__(self):
+        self.mixes = in_step([MIXES["front"], MIXES["back"]] + [None] * (SLOTS - 2))
         self.evening, self.bass = False, 0.0  # dB
         self.reset()
 
     def reset(self):
-        self.filters = Filters(HIGH_PASS, HIGH_PASS, LOW_PASS, LOW_PASS, HIGH_PASS, HIGH_PASS)
-        self.late = np.zeros((LATE, 2))
-        self.voices, self.press = Voices(), Press()
+        self.filters = Filters(*[HIGH_PASS] * 5, LOW_PASS, LOW_PASS)
+        self.late = np.zeros((LATE, 5))
+        self.voices, self.speakers = Voices(), [Mix() for _ in range(SLOTS)]
         self.there = 0.0  # how much of the film is heard
         self.boost = None
         self.running = False
@@ -136,16 +173,16 @@ class Stage:
             self.voices, self.running = voices, True
         n = len(six)
         six = six.astype(np.float64)
-        front = six[:, :2] + CENTRE * six[:, 2:3]
-        sides = six[:, 4:]
-        parts = self.filters.push(np.concatenate((front, front + sides, sides + SPILL * front), 1))
-        late = np.concatenate((self.late, parts[:, 4:]))
-        self.late = late[-LATE:]
+        centre, sides = CENTRE * six[:, 2:3], six[:, 4:]
+        parts = self.filters.push(np.concatenate((centre, six[:, :2], sides, six[:, :2] + centre + sides), 1))
+        late = np.concatenate((self.late, parts[:, :5]))
+        self.late, late = late[-LATE:], late[:n]
         boost = 10 ** ((self.bass + (EVENING_BASS if self.evening else 0)) / 20)
         boosts = np.linspace(boost if self.boost is None else self.boost, boost, n)[:, None]
         self.boost = boost
-        back = late[:n] + boosts * (parts[:, 2:4] + LFE * six[:, 3:4])
-        back = self.press.push(back, self.voices.push(six[:, 2], gain), *(EVENING if self.evening else DAY))
+        bass = boosts * (parts[:, 5:] + LFE * six[:, 3:4])
+        parts = parts[:, :1], parts[:, 1:3], late[:, :1], late[:, 1:3], late[:, 3:], bass
+        voices, limits = self.voices.push(six[:, 2], gain), EVENING if self.evening else DAY
 
         there = np.minimum(1, self.there + np.arange(1, n + 1) / APPEAR)
         if share.min() < 1:  # something else is heard, or it begins
@@ -154,7 +191,8 @@ class Stage:
         if share[-1] == 0:
             self.running = False
         there = there[:, None]
-        return np.concatenate((blend(stereo, parts[:, :2], there), blend(stereo, back, there)), 1)
+        return np.concatenate([blend(stereo, speaker.push(mix, parts, voices, limits), there) if mix else stereo
+                               for mix, speaker in zip(self.mixes, self.speakers)], 1)
 
 
 def blend(stereo, film, there):

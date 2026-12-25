@@ -23,7 +23,7 @@
     <section>
       <div class="head"><h2 data-t="films"></h2><span class="soft" id="filmsStatus" role="status"></span></div>
       <label><input type="checkbox" id="listen"><span><span data-t="listen"></span><small class="soft" id="filmsHelp"></small></span></label>
-      <label><input type="checkbox" id="replace"><span><span data-t="replace"></span><small class="soft" id="parts"></small></span></label>
+      <label><input type="checkbox" id="replace"><span><span data-t="replace"></span><small class="soft" id="parts" style="white-space:pre-line"></small></span></label>
       <label><input type="checkbox" id="evening"><span data-t="evening"></span></label>
       <label class="band"><span data-t="bass"></span><input type="range" id="bass" min="-12" max="6" step="1"><output id="bassValue"></output></label>
       <div id="filmsList"></div>
@@ -57,7 +57,7 @@
   </details></section>
 </main>
 <script type="module">
-import { mount } from "/speakers.mjs";
+import { PARTS, dB, mount } from "/speakers.mjs";
 const T = {
   en: { intro:"Measures only, no sender is set: choose it as the AirPlay output.",
     introRelay:"AirPlay output for the house.", previous:"Previous", play_pause:"Play / pause", next:"Next",
@@ -65,7 +65,7 @@ const T = {
     sourcesHelp:"The last one that starts is heard, the others are paused. Only AirPlay keeps the picture in sync.", speakers:"Speakers", profiles:"Profiles", sound:"Equalizer", soundOn:"Levels and equalizer", soundHelp:"Off: the sound goes through untouched. Turning it on reconnects the speakers for about 3 seconds. Each speaker's own is in its settings.",
     settings:"Settings", called:"Name", icon:"AirPlay icon", iconHelp:"What the iPhone shows. A change stops the sound for a few seconds. If the output misbehaves, go back to Speaker.", models:{ speaker:"Speaker", homepod:"HomePod", homepod_mini:"HomePod mini", airport:"AirPort Express" },
     tools:"Tools and reports", calibration:"Calibrate the delays", sub:"Set a subwoofer", report2:"Speakers' report", versions:(a, b) => `The two containers have different versions (${a} and ${b}): update both.`,
-    noParts:"No speaker has a part yet: choose it in each one's settings, \"5.1 film\".", parts:{ front:"In front", back:"Back", stereo:"Stereo" }, silence:"Guess the pause from the silence",
+    noParts:"No speaker has a part yet: choose it in each one's settings, \"5.1 film\".", parts:{ voices:"Voices", front:"Front", surround:"Surrounds", bass:"Bass", stereo:"Stereo" }, nobody:"nobody", silence:"Guess the pause from the silence",
     silenceHelp:"For an app that doesn't say that it pauses. A sudden stop in the music may be taken for a pause: about 2 seconds of sound are then lost.", keep:"Keep the sound during a pause",
     keepHelp:"The speakers keep the 2 seconds that were already sent, and play them first: the sound comes back sooner. For AirPlay, and only if all the chosen speakers are in instant pause.", measure:"AirPlay measurements",
     nothing:"Nothing is playing.", untitled:"Sound without a title", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
@@ -90,7 +90,7 @@ const T = {
     sourcesHelp:"La dernière lancée s'entend, les autres sont mises en pause. Seul AirPlay garde l'image et le son synchro.", speakers:"Enceintes", profiles:"Profils", sound:"Égaliseur", soundOn:"Niveaux et égaliseur", soundHelp:"Désactivé : le son passe intact. L'activer reconnecte les enceintes pendant environ 3 secondes. Celui de chaque enceinte est dans ses réglages.",
     settings:"Réglages", called:"Nom", icon:"Icône AirPlay", iconHelp:"Celle que montre l'iPhone. Un changement coupe le son quelques secondes. Si la sortie se comporte mal, reviens à Enceinte.", models:{ speaker:"Enceinte", homepod:"HomePod", homepod_mini:"HomePod mini", airport:"AirPort Express" },
     tools:"Outils et rapports", calibration:"Calibrer les délais", sub:"Régler le caisson", report2:"Rapport des enceintes", versions:(a, b) => `Les deux conteneurs n'ont pas la même version (${a} et ${b}) : mets les deux à jour.`,
-    noParts:"Aucune enceinte n'a de rôle : choisis-le dans les réglages de chacune, « Film 5.1 ».", parts:{ front:"Devant", back:"Arrière", stereo:"Stéréo" }, silence:"Deviner la pause au silence",
+    noParts:"Aucune enceinte n'a de rôle : choisis-le dans les réglages de chacune, « Film 5.1 ».", parts:{ voices:"Voix", front:"Avant", surround:"Arrière", bass:"Graves", stereo:"Stéréo" }, nobody:"personne", silence:"Deviner la pause au silence",
     silenceHelp:"Pour une app qui ne dit pas qu'elle se met en pause. Un arrêt net dans la musique peut être pris pour une pause : environ 2 secondes de son sont alors perdues.", keep:"Garder le son pendant la pause",
     keepHelp:"Les enceintes gardent les 2 secondes déjà envoyées et commencent par elles : le son revient plus vite. Pour AirPlay, et seulement si toutes les enceintes choisies sont en pause instantanée.", measure:"Mesures AirPlay",
     nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
@@ -212,9 +212,9 @@ function showRelay(s) {
 function showSpeakers(s) {
   speakers = s;
   if (!s) return;
-  const chosen = (s.speakers || []).filter(x => x.chosen), part = names => names.map(x => x.name).join(", ");
-  const parts = ["front", "back", "stereo"].map(k => [t.parts[k], part(chosen.filter(x => x.film.startsWith(k)))]).filter(([, names]) => names);
-  $("parts").textContent = chosen.some(x => x.film != "stereo") ? parts.map(p => p.join(" : ")).join(" · ") : t.noParts;
+  const chosen = (s.speakers || []).filter(x => x.chosen), stereo = chosen.filter(x => x.film == "stereo").map(x => x.name);
+  const who = PARTS.map(k => [t.parts[k], chosen.filter(x => x.film != "stereo" && x.film[k] != null).map(x => x.name + (x.film[k] ? ` (${dB(x.film[k])})` : "")).join(", ") || t.nobody]);
+  $("parts").textContent = stereo.length < chosen.length ? [...who, ...(stereo.length ? [[t.parts.stereo, stereo.join(", ")]] : [])].map(p => p.join(" : ")).join("\n") : t.noParts;
   $("log2").textContent = s.log.join("\n");
   trouble();
 }

@@ -12,7 +12,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent / "probe"))
 import relay  # noqa: E402
 import ring  # noqa: E402
-from stage import CROSSOVER, LATE, RATE, SPILL, Stage, samples  # noqa: E402
+import sound  # noqa: E402
+from stage import CROSSOVER, LATE, RATE, Stage, samples  # noqa: E402
 
 CHUNK = 4576
 
@@ -22,7 +23,7 @@ def play(stage, six, stereo=None, share=None):
     stereo = np.zeros((n, 2)) if stereo is None else stereo
     share = np.ones(n, np.float32) if share is None else share
     parts = [stage.push(stereo[i : i + CHUNK], six[i : i + CHUNK].astype(np.float32), share[i : i + CHUNK]) for i in range(0, n, CHUNK)]
-    return np.concatenate([np.zeros((CHUNK, 4)) if p is None else p for p in parts])
+    return np.concatenate([np.zeros((CHUNK, 8)) if p is None else p for p in parts])
 
 
 def tone(channel, frequency, seconds=4, level=0.05):
@@ -32,7 +33,7 @@ def tone(channel, frequency, seconds=4, level=0.05):
 
 
 def loud(sound, level=0.05):
-    """dB of each of the four outputs, once the film is there."""
+    """dB of each output, once the film is there."""
     return 20 * np.log10(np.sqrt(2 * np.mean(sound[2 * RATE :] ** 2, 0)) / level + 1e-9)
 
 
@@ -50,10 +51,48 @@ class StageTest(unittest.TestCase):
             for got, want in zip(out, wanted):
                 self.assertTrue(got < -35 if want < -35 else abs(got - want) < 0.7, (channel, frequency, out))
 
+    def test_each_speaker_has_its_own_levels(self):
+        """The towers play all but the voices, the others the voices alone; the third one is swapped, the last has no part."""
+        def mix(voices, front, surround, bass, swapped=False):
+            return {"voices": voices, "front": front, "surround": surround, "bass": bass, "swapped": swapped}
+        mixes = sound.in_step([mix(None, 0, -3, 0), mix(3, None, None, None), mix(None, -6, 0, None, True), None])
+        for channel, frequency, wanted in (
+            (0, 1000, (0, -200, -200, -200, -200, -6)),
+            (2, 1000, (-200, -200, 0, 0, -200, -200)),
+            (4, 1000, (-3, -200, -200, -200, -200, 0)),
+            (3, 40, (4, 4, -200, -200, -200, -200)),
+        ):
+            stage = Stage()
+            stage.mixes = mixes
+            six = tone(channel, frequency, level=0.01)
+            stereo = np.full((len(six), 2), 0.25)
+            out = play(stage, six, stereo)
+            for got, want in zip(loud(out, 0.01), wanted):
+                self.assertTrue(got < -35 if want < -35 else abs(got - want) < 0.7, (channel, frequency, loud(out, 0.01)))
+            self.assertTrue(np.all(out[:, 6:] == 0.25))  # the stereo, whatever happens
+
+    def test_who_comes_later(self):
+        six = np.zeros((4 * RATE, 6))
+        six[3 * RATE, 0] = 0.5
+        for other, late in ((0, LATE), (-9, 0), (None, 0)):  # a speaker is late on one that is louder
+            stage = Stage()
+            front = {"voices": None, "front": -8, "surround": None, "bass": None}
+            stage.mixes = sound.in_step([front, {**front, "front": other}, None, None])
+            self.assertEqual(int(np.argmax(np.abs(play(stage, six)[:, 0]))), 3 * RATE + late)
+
+    def test_a_level_that_changes_does_not_click(self):
+        stage, six = Stage(), tone(0, 200, 4, 0.2)
+        out = [stage.push(six[i : i + CHUNK, :2], six[i : i + CHUNK], np.ones(CHUNK)) for i in range(0, 20 * CHUNK, CHUNK)]
+        stage.mixes = [{**stage.mixes[0], "front": None}, *stage.mixes[1:]]
+        out += [stage.push(six[i : i + CHUNK, :2], six[i : i + CHUNK], np.ones(CHUNK)) for i in range(20 * CHUNK, 24 * CHUNK, CHUNK)]
+        out = np.concatenate(out)[:, 0]
+        self.assertLess(np.abs(np.diff(out)).max(), 0.2 * 2 * np.pi * 200 / RATE * 1.1)
+        self.assertLess(np.abs(out[22 * CHUNK :]).max(), 1e-6)
+
     def test_the_bass_is_in_step_and_the_ambience_comes_later(self):
         # in front and at the back, the two halves of a sound add up: nothing is lost around the crossover
         out = play(Stage(), tone(0, CROSSOVER))
-        self.assertAlmostEqual(loud(np.stack([out[:, 0] + out[:, 2]] * 4, 1))[0], 20 * np.log10(1 + SPILL / 2), delta=0.3)
+        self.assertAlmostEqual(loud(np.stack([out[:, 0] + out[:, 2]] * 4, 1))[0], 20 * np.log10(1 + 10 ** (-10 / 20) / 2), delta=0.3)
         six = np.zeros((4 * RATE, 6))
         six[3 * RATE, 4] = six[3 * RATE, 0] = 0.5
         out = play(Stage(), six)
@@ -69,7 +108,7 @@ class StageTest(unittest.TestCase):
         out = play(Stage(), six, stereo, share)
         self.assertLess(np.abs(np.diff(out[: 31 * CHUNK, 0])).max(), 0.001)
         self.assertAlmostEqual(out[RATE // 100, 2], 0.1, places=2)
-        self.assertEqual(np.abs(out[2 * RATE : 30 * CHUNK]).max(), 0)
+        self.assertEqual(np.abs(out[2 * RATE : 30 * CHUNK, :4]).max(), 0)
         self.assertEqual(out[30 * CHUNK + 2300, 0], 0.1)
         self.assertEqual(np.abs(out[31 * CHUNK :]).max(), 0)  # play() for "nothing": the stereo is all there is
 
@@ -106,7 +145,7 @@ class StageTest(unittest.TestCase):
     def test_nothing_clips(self):
         out = play(Stage(), tone(3, 50, 5, 0.95))
         self.assertLess(np.abs(out).max(), 1.0)
-        self.assertEqual(len(samples(out)), len(out) * 8)
+        self.assertEqual(len(samples(out)), len(out) * ring.FRAME)
 
 
 class RingTest(unittest.TestCase):
@@ -117,7 +156,7 @@ class RingTest(unittest.TestCase):
 
     def test_what_is_there(self):
         def sound(k, n):
-            return struct.pack("<4h", k, k, k, k) * n
+            return struct.pack("<8h", *[k] * 8) * n
 
         self.assertIsNone(self.ring.read(0, 1))
         self.ring.write(1000, sound(1, 100))
@@ -180,7 +219,7 @@ class PlaceTest(unittest.TestCase):
         values = [(self.count + i) % 30000 + 1 for i in range(frames)]
         self.count += frames
         self.receiver.audio(start, b"".join(struct.pack("<2h", v, v) for v in values))
-        self.receiver.film(start + film_off, b"".join(struct.pack("<4h", v, v, v, v) for v in values[: frames - abs(film_off and 1)]))
+        self.receiver.film(start + film_off, b"".join(struct.pack("<8h", *[v] * 8) for v in values[: frames - abs(film_off and 1)]))
         return ring.place(start - self.receiver.buffer_ns), frames
 
     def same(self, place, frames):

@@ -128,8 +128,10 @@ moment that isn't recognised is played as it came. How it works: [docs/surround.
 2. On the page, tick **Recognise the film**, and watch a film of your Plex library through the router, with an
    app that tells Plex what it plays. The page says how much of it was recognised. This alone changes nothing you hear.
 3. In each speaker's settings, choose its part in a **5.1 film**: *in front* (the front and the
-   voices, without the bass, for small speakers near the screen) or *back* (the surrounds, a little of the front, and the
-   bass of all the channels, for large speakers). A speaker left in stereo plays the stereo.
+   voices, without the bass, for small speakers near the screen), *at the back* (the surrounds, a little of the front,
+   and the bass of all the channels, for large speakers), *the voices only* or *everything but the voices*. Then set the
+   level of each of the four parts, from off to +6 dB: voices, front left and right, surrounds, bass. Up to four speakers
+   can have a part, the others play the stereo. The page tells when no chosen speaker plays one of the parts.
 4. Tick **Play the film's 5.1 instead of the stereo**. **Evening** lowers the bass and holds back the loud scenes.
 
 Save a **profile** with these parts and the delays of your film seat. Both containers must have the same version. The
