@@ -8,7 +8,8 @@ docker run --rm -e LD_PRELOAD=/app/port.so --entrypoint python3 "$2" -c '
 import os, socket
 os.makedirs("/run/caldera", exist_ok=True)
 a, b = socket.socketpair()
-calls = {"send": a.send, "write": lambda m: os.write(a.fileno(), m), "sendmsg": lambda m: a.sendmsg([b"head", m, b"tail"])}
+calls = {"send": a.send, "write": lambda m: os.write(a.fileno(), m), "sendmsg": lambda m: a.sendmsg([b"head", m, b"tail"]),
+         "writev": lambda m: os.writev(a.fileno(), [b"head", m, b"tail"])}
 def heard(call, method, volume=100):
     text = b"""{"data":{"volume":%d},"method":"%s"}""" % (volume, method.encode())
     calls[call](text)
@@ -28,6 +29,18 @@ for level, wanted in ((" 11", b" 11"), ("  0", b"  0"), ("100", b"100"), ("", b"
         calls[call](text(b"100") + other + text(b"100"))
         got = b.recv(1000).replace(b"head", b"").replace(b"tail", b"")
         assert got == text(wanted) + other + text(wanted), (level, call, got)
+    def masked(text, mask=b"\x17\xa3\x00\x5c"):
+        head = bytes([0x81, 0x80 | len(text)]) if len(text) < 126 else b"\x81\xfe" + len(text).to_bytes(2, "big")
+        return head + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(text))
+    for size in (0, 200, 3000):  # and masked, in one piece or not, one message or two
+        one = lambda volume: masked(b"""{"data":{"pad":"%s","volume":%s},"method":"SetNodeState"}""" % (b"x" * size, volume))
+        for number in (1, 2):
+            sent, right = one(b"100") * number, one(wanted) * number
+            a.send(sent)
+            assert (got := b.recv(20000)) == right, (level, size, number, got[:80])
+            for call in (a.sendmsg, lambda parts: os.writev(a.fileno(), parts)):
+                call([sent[:2], sent[2:9], sent[9:]])
+                assert (got := b.recv(20000)) == right, (level, size, number, got[:80])
 print("messages: the right volume in each")
 ' || exit 1
 docker network create calderas >/dev/null
@@ -42,7 +55,7 @@ for name in maison other; do
     -c 'cp /tests/plex_music.py /plex_music.py; exec python3 /plex_music.py' >/dev/null
 done
 cat > /tmp/calderas.py <<'PYTHON'
-import json, subprocess, sys, time
+import json, subprocess, sys, threading, time
 
 def get(who, path, wait=2):
     return subprocess.run(["docker", "exec", "c-maison", "curl", "-s", "-m", str(wait), "-N", f"http://c-{who}:{path}", "-H", "X-Plex-Client-Identifier: test"],
@@ -60,6 +73,21 @@ def seen(who):
     return uuid, {"players": next((p.get("volume") for p in last.get("players", []) if p.get("uuid") == uuid), None),
                   "routes": next((r.get("volume") for r in last.get("routes", []) if r.get("playerUuid") == uuid), None)}
 
+told = []  # each volume of maison that the other one has given to its apps
+
+def listen():
+    while True:
+        stream = subprocess.Popen(["docker", "exec", "c-maison", "curl", "-s", "-N", "http://c-other:32500/:/eventsource/notifications/mesh"], stdout=subprocess.PIPE, text=True)
+        name = ""
+        for line in stream.stdout:
+            if line.startswith("event:"):
+                name = line[6:].strip()
+            elif line.startswith("data:") and name in ("players", "routes"):
+                for one in json.loads(line[5:]):
+                    if uuid in (one.get("uuid"), one.get("playerUuid")):
+                        told.append((round(time.monotonic() - began, 1), name, one.get("volume")))
+        time.sleep(0.2)
+
 def expect(volume, what):
     for _ in range(6):
         both = {who: seen(who)[1] for who in ("maison", "other")}
@@ -70,6 +98,10 @@ def expect(volume, what):
     wrong.append(what)
 
 def finish():
+    print("what the other one's apps were told:", told)
+    if any(volume == 100 for _, _, volume in told):
+        wrong.append("100, even for a moment")
+        print("100 expected nowhere, even for a moment")
     if not wrong:
         return
     print(subprocess.run("docker logs c-maison 2>&1 | tail -40; docker logs c-router 2>&1 | tail -15", shell=True, capture_output=True, text=True).stdout)
@@ -81,7 +113,10 @@ while not (uuid := seen("other")[0]):
     if time.monotonic() > end:
         sys.exit("they don't see each other")
     time.sleep(1)
+began = time.monotonic()
 expect(25, "at the start")
+threading.Thread(target=listen, daemon=True).start()
+time.sleep(1)
 get("maison", f"32500/player/playback/setSinkVolume?sink={uuid}&volume=37")
 expect(37, "set on it")
 get("other", f"32500/player/playback/setSinkVolume?sink={uuid}&volume=52")
