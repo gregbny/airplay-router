@@ -1,8 +1,7 @@
 /* Caldera announces the port it listens on, and can't be told another one: it asks for 32500, gets 32510, and
    believes it has what it asked for, so that front.py takes the calls.
    It also tells its volume to the other Calderas by itself, in its messages SetState, at each new connection,
-   and SetNodeState: always 100, as its sound goes
-   out whole. They must hear the speakers' one, which front.py keeps in LEVEL. " 30" takes the place of "100": the
+   and SetNodeState: always 100, as its sound goes out whole. They must hear the speakers' one, which front.py keeps in LEVEL. " 30" takes the place of "100": the
    message keeps its length. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -53,21 +52,39 @@ int getsockname(int fd, struct sockaddr *address, socklen_t *length) {
     return result;
 }
 
-/* A copy of the message with the right volume, to free, or 0 when there is nothing to change. */
+/* Whether this volume, in a message, is the one Caldera gives as its own: the method comes after the data. */
+static int is_told(const char *found, const char *end) {
+    static const char method[] = "\"method\":\"";
+    const char *name = memmem(found, end - found, method, sizeof method - 1);
+    if (!name)
+        return 0;
+    name += sizeof method - 1;
+    return (end - name >= 13 && !memcmp(name, "SetNodeState\"", 13)) || (end - name >= 9 && !memcmp(name, "SetState\"", 9));
+}
+
+/* A copy of what is sent with the right volume, to free, or 0 when there is nothing to change. Several messages may go
+   at once: the last one counts, so each is changed. */
 static char *corrected(const void *data, size_t size) {
-    if (size < sizeof FULL || size > LONGEST
-        || (!memmem(data, size, "\"SetNodeState\"", 14) && !memmem(data, size, "\"SetState\"", 10)))
+    const char *start = data, *end = start + size, *found = start;
+    char *copy = 0, level[3];
+    if (!data || size < sizeof FULL || size > LONGEST)
         return 0;
-    char *found = memmem(data, size, FULL, sizeof FULL - 1), level[3];
-    int file = found ? open(LEVEL, O_RDONLY | O_CLOEXEC) : -1;
-    if (file < 0)
-        return 0;
-    ssize_t got = read(file, level, sizeof level);
-    close(file);
-    char *copy = got == sizeof level ? malloc(size) : 0;
-    if (copy) {
-        memcpy(copy, data, size);
-        memcpy(copy + (found - (const char *)data) + sizeof FULL - 1 - sizeof level, level, sizeof level);
+    while ((found = memmem(found, end - found, FULL, sizeof FULL - 1))) {
+        const char *after = found + sizeof FULL - 1;
+        if (is_told(after, end)) {
+            if (!copy) {
+                int file = open(LEVEL, O_RDONLY | O_CLOEXEC);
+                if (file < 0)
+                    return 0;
+                ssize_t got = read(file, level, sizeof level);
+                close(file);
+                if (got != sizeof level || !(copy = malloc(size)))
+                    return 0;
+                memcpy(copy, data, size);
+            }
+            memcpy(copy + (after - start) - sizeof level, level, sizeof level);
+        }
+        found = after;
     }
     return copy;
 }
@@ -96,22 +113,20 @@ ssize_t sendmsg(int fd, const struct msghdr *message, int flags) {
     static ssize_t (*next)(int, const struct msghdr *, int);
     if (!next)
         next = (ssize_t (*)(int, const struct msghdr *, int))dlsym(RTLD_NEXT, "sendmsg");
-    for (size_t i = 0; message && i < message->msg_iovlen && i < 16; i++) {
-        char *copy = corrected(message->msg_iov[i].iov_base, message->msg_iov[i].iov_len);
-        if (!copy)
-            continue;
-        struct iovec parts[16];
-        if (message->msg_iovlen > 16) {
-            free(copy);
-            break;
-        }
-        struct msghdr changed = *message;
-        memcpy(parts, message->msg_iov, message->msg_iovlen * sizeof *parts);
-        parts[i].iov_base = copy;
-        changed.msg_iov = parts;
-        ssize_t sent = next(fd, &changed, flags);
-        free(copy);
-        return sent;
+    struct iovec parts[16];
+    char *copies[16] = {0};
+    struct msghdr changed;
+    if (!message || message->msg_iovlen > 16)
+        return next(fd, message, flags);
+    changed = *message;
+    changed.msg_iov = parts;
+    for (size_t i = 0; i < message->msg_iovlen; i++) {
+        parts[i] = message->msg_iov[i];
+        if ((copies[i] = corrected(parts[i].iov_base, parts[i].iov_len)))
+            parts[i].iov_base = copies[i];
     }
-    return next(fd, message, flags);
+    ssize_t sent = next(fd, &changed, flags);
+    for (size_t i = 0; i < message->msg_iovlen; i++)
+        free(copies[i]);
+    return sent;
 }

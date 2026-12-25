@@ -22,6 +22,12 @@ for level, wanted in ((" 11", b" 11"), ("  0", b"  0"), ("100", b"100"), ("", b"
         for method, volume in (("MeshUpdate", 100), ("SetState", 64)):
             got, text = heard(call, method, volume)
             assert got == text, got
+    text = lambda volume: b"""\x81\x7e{"data":{"volume":%s},"method":"SetNodeState"}..{"data":[],"method":"MeshUpdate"}""" % volume
+    other = b"""..{"data":{"volume":100},"method":"SetVolume"}"""  # what another one is asked, not what this one tells
+    for call in calls:  # several messages at once
+        calls[call](text(b"100") + other + text(b"100"))
+        got = b.recv(1000).replace(b"head", b"").replace(b"tail", b"")
+        assert got == text(wanted) + other + text(wanted), (level, call, got)
 print("messages: the right volume in each")
 ' || exit 1
 docker network create calderas >/dev/null
@@ -80,6 +86,10 @@ get("maison", f"32500/player/playback/setSinkVolume?sink={uuid}&volume=37")
 expect(37, "set on it")
 get("other", f"32500/player/playback/setSinkVolume?sink={uuid}&volume=52")
 expect(52, "set through the other one")
+for n in range(12):  # as a finger on the slider, then left there
+    for volume in (60 - n, 40 + n):
+        get("other", f"32500/player/playback/setSinkVolume?sink={uuid}&volume={volume}")
+    expect(40 + n, f"slider, {n + 1}")
 get("maison", "32501/volume?set=8")
 expect(8, "set by the speakers")
 time.sleep(8)
