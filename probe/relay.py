@@ -187,6 +187,7 @@ class Forwarder:
         self.lock = threading.Lock()
         self.connection = None
         self.retry = 0
+        self.name = None  # of the virtual speaker
         self.volume = None
         self.failed = False
         self.connections = 0
@@ -312,6 +313,8 @@ class Forwarder:
         try:
             self.connection = socket.create_connection((self.address, RELAY_PORT), timeout=0.5)
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self.name:  # so that the sender doesn't offer us among its speakers
+                self.connection.sendall(control_record(name=self.name))
             if self.volume is not None:
                 self.connection.sendall(control_record(volume=self.volume))
             self.log("relay", f"connected to the sender {self.address}")

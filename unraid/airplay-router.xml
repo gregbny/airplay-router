@@ -12,10 +12,11 @@
   <Overview>A virtual AirPlay 2 speaker that relays to several real ones in sync, through the airplay-router-sender container. Alone, it measures how far ahead of play time Macs and iPhones send their audio.</Overview>
   <Category>MediaServer:Music Tools:</Category>
   <WebUI>http://[IP]:[PORT:8091]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/gregbny/airplay-router/dev/unraid/icons/airplay-router.png</Icon>
   <TemplateURL>https://raw.githubusercontent.com/gregbny/airplay-router/main/unraid/airplay-router.xml</TemplateURL>
   <ExtraParams>--cap-add=SYS_NICE</ExtraParams>
   <Config Name="Web UI port" Target="PORT" Default="8091" Mode="" Description="Web UI port." Type="Variable" Display="always" Required="true" Mask="false">8091</Config>
-  <Config Name="Speaker name" Target="NAME" Default="Maison (test)" Mode="" Description="Name shown in the AirPlay menus." Type="Variable" Display="always" Required="true" Mask="false">Maison (test)</Config>
+  <Config Name="Speaker name" Target="NAME" Default="Maison" Mode="" Description="Name shown in the AirPlay menus." Type="Variable" Display="always" Required="true" Mask="false">Maison</Config>
   <Config Name="Sender address" Target="SENDER" Default="" Mode="" Description="IP address of the airplay-router-sender container, on the same server. Empty: measure only, nothing is played." Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Plex address" Target="PLEX_URL" Default="" Mode="" Description="Optional trial: IP address of your Plex server, e.g. 192.168.1.10 (port 32400 unless given). Lets the router recognise the film that plays, and play its 5.1, once ticked on the page." Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Plex token" Target="PLEX_TOKEN" Default="" Mode="" Description="X-Plex-Token of the server's owner, to know what plays and read the file. Stays in this container." Type="Variable" Display="always" Required="false" Mask="true"></Config>

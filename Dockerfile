@@ -40,7 +40,8 @@ COPY --from=build /nqptp/nqptp /shairport-sync/shairport-sync /usr/local/bin/
 COPY --from=owntone /out/ /
 COPY probe /app
 ARG VERSION=dev
-ENV VERSION=$VERSION PORT=8091 AIRPLAY_PORT=7000 NAME="Maison (test)" DATA_DIR=/data PYTHONUNBUFFERED=1
+ENV VERSION=$VERSION PORT=8091 AIRPLAY_PORT=7000 NAME="Maison" DATA_DIR=/data PYTHONUNBUFFERED=1
+LABEL net.unraid.docker.icon="https://raw.githubusercontent.com/gregbny/airplay-router/dev/unraid/icons/airplay-router.png"
 VOLUME /data
 EXPOSE 8091
 ENTRYPOINT ["tini", "--", "python3", "/app/app.py"]

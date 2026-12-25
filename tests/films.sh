@@ -76,7 +76,7 @@ def record(name, seconds):
 
 assert ask(PROBE + "/api/state")["films"]["on"] is False, "off until it is ticked"
 assert ask(PROBE + "/api/inputs", "POST", {"films": True, "replace": True})["films"]["on"] is True
-speaker = wait("speaker discovered", lambda: [o for o in ask(OWNTONE + "/api/outputs")["outputs"] if o["name"] == "Maison (test)"])[0]
+speaker = wait("speaker discovered", lambda: [o for o in ask(OWNTONE + "/api/outputs")["outputs"] if o["name"] == "Maison"])[0]
 track = wait("library", lambda: ask(OWNTONE + "/api/search?type=tracks&query=stereo")["tracks"]["items"])[0]
 ask(f"{OWNTONE}/api/outputs/{speaker['id']}", "PUT", {"selected": True})
 ask(f"{OWNTONE}/api/queue/items/add?uris={track['uri']}&playback=start", "POST")

@@ -5,9 +5,12 @@ with each other **and** with the picture on the device that plays.
 
 It is made of two containers from the same image, on the same server, each with its own IP address:
 
-- **airplay-router**: a virtual AirPlay 2 speaker, "Maison (test)". It also measures how far ahead of
+- **airplay-router**: a virtual AirPlay 2 speaker, "Maison". It also measures how far ahead of
   play time the audio arrives. Without a sender it plays nothing and only measures.
-- **airplay-router-sender**: plays that audio on the real speakers chosen on its page.
+- **airplay-router-sender**: plays that audio on the real speakers.
+
+Everything is set on **one page**, the router's: `http://<router-ip>:8091`. It passes the speakers' settings on to the sender. The
+sender's own page has the same speakers, in case the router doesn't answer.
 
 Spotify Connect and Caldera (for Plex) can play through it too, see [Other sources](#other-sources-spotify-and-caldera).
 
@@ -17,12 +20,12 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
 - a start loses the first 2 to 6 seconds of the audio (a speaker that isn't a HomePod starts last), while the speakers connect and measure the
   sender's clock: a WiiM that starts sooner may be late until the end, which is heard as an echo;
 - a pause is heard about 1.2 s late, 2 s for a realtime stream (music on an iPhone): it tells its pause only
-  once it is heard, on a real AirPlay speaker too. "Guess the pause from the silence", on the receiver's page and
-  off by default, hears the iPhone's short fade-out as it arrives instead. "Instant pause" on the sender's page makes it immediate, see below;
+  once it is heard, on a real AirPlay speaker too. "Guess the pause from the silence", in the settings and
+  off by default, hears the iPhone's short fade-out as it arrives instead. "Instant pause", a setting of each speaker, makes it immediate, see below;
 - a pause keeps the speakers in use for up to 30 minutes, also when an iPhone connects again after 8 minutes, as it does: they get silence, or stay stopped with "Instant pause". They are
   free about 20 seconds after the source has disconnected;
 - the sound comes back about 2 s after play, as long as the source sends it in advance. "Keep the sound during a
-  pause", on the receiver's page and off by default, makes the speakers keep what they had: they start with it, about 0.5 s
+  pause", in the settings and off by default, makes the speakers keep what they had: they start with it, about 0.5 s
   after play. A trial, for AirPlay, and only if all the chosen speakers have "Instant pause". See `probe/keep.py`;
 - titles, artwork and the speakers' own play/pause/next buttons are relayed, but not yet tested with a
   real phone or speaker;
@@ -50,7 +53,10 @@ play time, which was the case of the iPhone and Mac streams measured so far. Kno
    the sender's IP address.
    If you installed it before the relay existed, edit it and add a variable instead: key `SENDER`,
    value the sender's IP address.
-4. Open the sender's page, `http://<sender-ip>:8091`, and tick the speakers.
+4. Open the router's page, `http://<router-ip>:8091`, and tick the speakers. They stay chosen: one that failed or was off is
+   connected again when it is found, when the container starts, and each time a source connects.
+5. **Settings**, on the same page, has the name and the icon shown in the AirPlay menus. The icon goes with the kind of device we
+   say we are: a phone or a Mac may then treat us a little differently, so go back to *Speaker* if something is wrong.
 
 They need their own IP addresses: both use the ports of the AirPlay clock (UDP 319 and 320), and with
 `host` networking their mDNS service competes with Unraid's, so the speaker never appears.
@@ -119,12 +125,12 @@ moment that isn't recognised is played as it came. How it works: [docs/surround.
 
 1. In the receiver's settings, fill in **Plex address** and **Plex token**
    ([how to find it](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)).
-2. On the receiver's page, tick **Recognise the film**, and watch a film of your Plex library through the router, with an
+2. On the page, tick **Recognise the film**, and watch a film of your Plex library through the router, with an
    app that tells Plex what it plays. The page says how much of it was recognised. This alone changes nothing you hear.
-3. On the speakers' page, in each speaker's settings, choose its part in a **5.1 film**: *in front* (the front and the
+3. In each speaker's settings, choose its part in a **5.1 film**: *in front* (the front and the
    voices, without the bass, for small speakers near the screen) or *back* (the surrounds, a little of the front, and the
    bass of all the channels, for large speakers). A speaker left in stereo plays the stereo.
-4. On the receiver's page, tick **Play the film's 5.1 instead of the stereo**. **Evening** lowers the bass and holds back the loud scenes.
+4. Tick **Play the film's 5.1 instead of the stereo**. **Evening** lowers the bass and holds back the loud scenes.
 
 Save a **profile** with these parts and the delays of your film seat. Both containers must have the same version. The
 report has the details, without the title. The router reads the original file from Plex while you watch, as a second
@@ -140,7 +146,7 @@ with `{"action": "play"}`, `pause`, `play_pause`, `next` or `previous`.
 
 A computer's microphone can tell how late each speaker is on the others, and which one is louder.
 
-1. Tick 2 to 4 speakers on the sender's page, and stop the music.
+1. Tick 2 to 4 speakers, and stop the music.
 2. On the Mac that has the microphone, put where you listen (sound takes 2.9 ms per metre), in the Terminal:
 
    ```bash
@@ -177,8 +183,8 @@ right amount of bass. Tested in simulated rooms only.
 
 ## Measure
 
-1. Name the test on the page, e.g. `Mac, YouTube, Safari`.
-2. Choose "Maison (test)" as the only AirPlay output and play for a minute, with a few pauses.
+1. Under **Tools and reports**, **AirPlay measurements**, name the test, e.g. `Mac, YouTube, Safari`.
+2. Choose "Maison" as the only AirPlay output and play for a minute, with a few pauses.
 3. Deselect the speaker, then go on to the next app.
 4. Do the video tests again with an announced latency of 500, 1000 and 2000 ms.
 

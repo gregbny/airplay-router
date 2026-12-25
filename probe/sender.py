@@ -53,12 +53,15 @@ BUFFER_MS = 1000
 
 
 class Sender:
-    FILES = {"/calibration": ("calibration.html", "text/html"), "/calibration.mjs": ("calibration.mjs", "text/javascript"),
+    FILES = {**app.PAGE_FILES, "/calibration": ("calibration.html", "text/html"), "/calibration.mjs": ("calibration.mjs", "text/javascript"),
              "/sub": ("sub.html", "text/html"), "/microphone.py": ("microphone.py", "text/plain")}
 
     def __init__(self, data_dir):
         self.lock = threading.RLock()
         self.file = data_dir / "sender.json"
+        self.chosen = None  # the speakers the user wants: OwnTone unticks one that fails. None: learn them from it
+        self.brought = {}  # id of one that OwnTone has unticked: how many times it was seen so, see keep_chosen()
+        self.virtual = None  # the virtual speaker's name, as the receiver tells it
         self.fixed = set()  # speakers whose volume something else drives, e.g. wiim-volsync
         self.buffered = set()  # speakers that can be silenced at once, see patches/
         self.channels = {}  # id: one of sound.CHANNELS, for speakers that don't get stereo
@@ -80,11 +83,15 @@ class Sender:
         self.new_session = True
         self.calibration = None
         self.no_stream = True  # nothing but calibrations since the speakers were last released
+        self.learning = False  # until the first restart: OwnTone finds the speakers one by one
         self.receiver = relay.Receiver(str(PIPE_DIR / "router.timed"), BUFFER_MS, self.control, self.add_log,
                                        self.restart)
         try:
             saved = json.loads(self.file.read_text())
             self.fixed = {str(i) for i in saved["fixed"]}
+            if type(saved.get("chosen")) is list:
+                self.chosen = {str(i) for i in saved["chosen"]}
+            self.virtual = saved.get("virtual")
             self.buffered = {str(i) for i in saved.get("buffered", []) if str(i).isdigit()}
             self.channels = {i: c for i, c in dict(saved.get("channels", {})).items() if i.isdigit() and c in sound.CHANNELS}
             self.films = {i: f for i, f in dict(saved.get("films", {})).items() if i.isdigit() and f in sound.FILMS}
@@ -98,6 +105,8 @@ class Sender:
             pass
         except (ValueError, KeyError, TypeError) as error:
             self.add_log("sender", f"{self.file} can't be read: {error!r}")
+        if self.chosen is None:
+            self.chosen, self.learning = set(), True
         BUFFERED_DIR.mkdir(parents=True, exist_ok=True)
         for speaker in self.buffered:
             (BUFFERED_DIR / speaker).touch()
@@ -175,12 +184,49 @@ class Sender:
              "eq": self.eqs.get(o["id"], sound.FLAT), "buffered": o["id"] in self.buffered,
              "refused": o["id"] in self.buffered and not (BUFFERED_DIR / o["id"]).exists()}
             for o in outputs
-            if o["type"].startswith("AirPlay") and o["name"] != app.NAME
+            if o["type"].startswith("AirPlay") and o["name"] not in (app.NAME, self.virtual)
         ]
+        with self.lock:
+            if self.learning and (more := {s["id"] for s in speakers if s["selected"]} - self.chosen - self.brought.keys()):
+                self.chosen |= more
+                self.save()
+            for s in speakers:
+                s["chosen"] = s["id"] in self.chosen
         if new := {s["id"] for s in speakers} - self.seen:
             self.seen |= new
             self.write_sound()
         return speakers
+
+    def choose(self, speaker, wanted):
+        """The user's word."""
+        with self.lock:
+            (self.chosen.add if wanted else self.chosen.discard)(speaker)
+            self.brought.pop(speaker, None)
+            if not wanted:
+                self.brought[speaker] = 0  # not learned again from OwnTone, which hasn't unticked it yet
+
+    def keep_chosen(self):
+        """OwnTone forgets a speaker that failed: chosen again once, when it is found (at our start too) and each
+        time a source comes. Not more often: something else may be playing on it."""
+        speakers = self.speakers()
+        if speakers is None or self.calibration:
+            return
+        left_out = []
+        with self.lock:
+            found = {s["id"] for s in speakers}
+            self.brought = {i: seen for i, seen in self.brought.items() if i in found}
+            for s in speakers:
+                seen = self.brought.get(s["id"], 0)
+                if s["chosen"] and not s["selected"]:
+                    self.brought[s["id"]] = seen + 1
+                    if seen == 1:  # seen twice: not only while it connects again
+                        left_out.append(s)
+                elif seen == 1:
+                    self.brought[s["id"]] = 0
+        for s in left_out:
+            with relay.going_on(self.add_log, "sender"):
+                self.add_log("sender", f"{s['name']} is chosen but was left out, connecting it again")
+                self.change({"id": s["id"], "selected": True})
 
     @staticmethod
     def level(value):
@@ -251,7 +297,7 @@ class Sender:
             if not speakers:
                 raise ValueError("no speaker yet")
             self.profiles[name] = {"sound": self.sound, "eq": self.eq,
-                                   "speakers": {s["id"]: {k: s[k] for k in keys} for s in speakers}}
+                                   "speakers": {s["id"]: {**{k: s[k] for k in keys}, "selected": s["chosen"]} for s in speakers}}
         elif values.get("action") == "apply" and name in self.profiles:
             profile = self.profiles[name]
             self.change_sound({"on": profile["sound"], "eq": profile["eq"]})
@@ -260,6 +306,8 @@ class Sender:
             for speaker in self.speakers() or []:
                 wanted = profile["speakers"].get(speaker["id"], {"selected": False})
                 different = {k: v for k, v in wanted.items() if v != speaker[k] and (chooses or k != "selected")}
+                if chooses:
+                    self.choose(speaker["id"], wanted.get("selected") is True)
                 if different:
                     self.change({"id": speaker["id"], **different})
         else:
@@ -339,6 +387,12 @@ class Sender:
             with relay.going_on(self.add_log, "sender"):
                 self.tell_title()
 
+    def keep_choosing(self):
+        while True:
+            time.sleep(4)
+            with relay.going_on(self.add_log, "sender"):
+                self.keep_chosen()
+
     def tell_title(self):
         now = self.now
         if self.receiver.fd is None:
@@ -359,7 +413,12 @@ class Sender:
     def control(self, values):
         if "now" in values:
             self.now = values["now"]
+        if values.get("name") and values["name"] != self.virtual:
+            self.virtual = str(values["name"])
+            self.save()
         if values.get("connected") or values.get("session"):
+            with self.lock:
+                self.brought = dict.fromkeys(self.brought, 0)
             self.end_calibration()
             self.no_stream = False
             self.bring_back()
@@ -489,13 +548,22 @@ class Sender:
 
     def save(self):
         with self.lock:
-            self.file.write_text(json.dumps({"fixed": sorted(self.fixed), "buffered": sorted(self.buffered),
+            self.file.write_text(json.dumps({"chosen": None if self.learning and not self.chosen else sorted(self.chosen), "virtual": self.virtual,
+                                             "fixed": sorted(self.fixed), "buffered": sorted(self.buffered),
                                              "channels": self.channels, "films": self.films, "sound": self.sound, "eq": self.eq,
                                              "levels": self.levels, "eqs": self.eqs, "offsets": self.offsets, "profiles": self.profiles}))
 
+    def current_profile(self, speakers):
+        """The name of the one whose settings are all in use, if any."""
+        for name, profile in sorted(self.profiles.items()):
+            if speakers and (profile["sound"], list(profile["eq"])) == (self.sound, list(self.eq)) and all(
+                    v == s["chosen" if k == "selected" else k] for s in speakers
+                    for k, v in profile["speakers"].get(s["id"], {"selected": False}).items()):
+                return name
+
     def state(self):
-        r = self.receiver
-        return {"version": app.VERSION, "speakers": self.speakers(), "playing": r.fd is not None,
+        r, speakers = self.receiver, self.speakers()
+        return {"version": app.VERSION, "speakers": speakers, "profile": self.current_profile(speakers), "playing": r.fd is not None,
                 "lead_ms": r.lead_ms, "written": r.written, "late": r.late, "film": {"seconds": round(r.film_frames / relay.RATE, 1), "late": round(r.film_late / relay.RATE, 1), "lead_ms": r.film_lead_ms}, "volume": self.volume,
                 "sound": self.sound, "eq": self.eq, "profiles": sorted(self.profiles),
                 "receiver": self.receiver.peer, "calibration": self.calibration, "now_ns": time.monotonic_ns(),
@@ -510,7 +578,11 @@ class Sender:
 
     def post(self, path, values):
         if path == "/api/speaker":
+            wanted = values.get("selected")
             self.change(values)
+            if type(wanted) is bool:
+                self.choose(values["id"], wanted)
+                self.save()
         elif path == "/api/sound":
             self.change_sound(values)
         elif path == "/api/profile":
@@ -567,5 +639,6 @@ def main():
     sender.receiver.start()  # creates the pipe before OwnTone looks for it
     sender.listen_commands()
     threading.Thread(target=sender.tell_titles, daemon=True).start()
+    threading.Thread(target=sender.keep_choosing, daemon=True).start()
     services = app.Services(sender, [*app.Services.BUS, ("owntone", ["owntone", "-f", "-c", "/etc/owntone.conf"])])
     app.serve(sender, services, app.HERE / "sender.html")

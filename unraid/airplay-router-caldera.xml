@@ -11,6 +11,7 @@
   <Project>https://github.com/gregbny/airplay-router</Project>
   <Overview>Optional: Caldera Music without a screen, a player for Plex, heard through airplay-router. It is downloaded from its author at the first start. The log then shows a code to sign in to Plex.</Overview>
   <Category>MediaServer:Music</Category>
+  <Icon>https://raw.githubusercontent.com/gregbny/airplay-router/dev/unraid/icons/airplay-router-caldera.png</Icon>
   <TemplateURL>https://raw.githubusercontent.com/gregbny/airplay-router/dev/unraid/airplay-router-caldera.xml</TemplateURL>
   <Config Name="Router address" Target="ROUTER" Default="" Mode="" Description="IP address of the airplay-router container (the receiver, not the sender)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
   <Config Name="Player name" Target="PLAYER_NAME" Default="Maison" Mode="" Description="Name shown in the Plex apps." Type="Variable" Display="always" Required="true" Mask="false">Maison</Config>

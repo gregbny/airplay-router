@@ -805,10 +805,23 @@ index b38a916..00bd599 100644
          debug_conn(1, conn,
                     "Unable to write an RTSP message response. Terminating the connection.");
 diff --git a/shairport.c b/shairport.c
-index 592c47c..305f797 100644
+index 592c47c..f049ce5 100644
 --- a/shairport.c
 +++ b/shairport.c
-@@ -2016,6 +2016,10 @@ int parse_options(int argc, char **argv) {
+@@ -724,6 +724,12 @@ int parse_options(int argc, char **argv) {
+         config.service_type = string_to_service_type(str, "general service_type");
+       }
+       /* Get the Service Name. */
++      // airplay-router: iPhones and Macs choose the icon by it
++      if (config_lookup_non_empty_string(config.cfg, "general.model", &str)) {
++        free(config.model);
++        config.model = xstrdup(str);
++      }
++
+       if (config_lookup_non_empty_string(config.cfg, "general.name", &str)) {
+         raw_service_name = (char *)str;
+       }
+@@ -2016,6 +2022,10 @@ int parse_options(int argc, char **argv) {
    // features=0x0001C340445D0A00 -- AirPort Express
    
  

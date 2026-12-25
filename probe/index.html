@@ -4,109 +4,74 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AirPlay router</title>
-<style>
-:root { color-scheme: light dark; --bg:#f5f5f7; --card:#fff; --text:#1d1d1f; --soft:#6e6e73; --line:#d2d2d7;
-  --good:#1a7f37; --tight:#9a6700; --bad:#cf222e; --accent:#0066cc; }
-@media (prefers-color-scheme: dark) { :root { --bg:#111; --card:#1d1d1f; --text:#f5f5f7; --soft:#a1a1a6;
-  --line:#3a3a3c; --good:#3fb950; --tight:#d29922; --bad:#ff7b72; --accent:#4da3ff; } }
-* { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system,system-ui,sans-serif; }
-main { max-width:760px; margin:auto; padding:20px 16px 60px; }
-h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:0 0 10px; }
-p { margin:0 0 10px; } .soft { color:var(--soft); font-size:14px; }
-section { background:var(--card); border-radius:14px; padding:16px; margin-top:14px; }
-.big { font-size:46px; font-weight:600; font-variant-numeric:tabular-nums; line-height:1.1; }
-.good { color:var(--good); } .tight { color:var(--tight); } .bad, .stuck, .noplay { color:var(--bad); }
-label { display:block; font-weight:600; margin-bottom:6px; }
-input { width:100%; font:inherit; padding:10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:inherit; }
-.choices { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
-button, .button { font:inherit; padding:9px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg);
-  color:inherit; cursor:pointer; text-decoration:none; display:inline-block; }
-button[aria-pressed=true] { background:var(--accent); border-color:var(--accent); color:#fff; }
-.session { border-top:1px solid var(--line); padding:10px 0; } .session:first-child { border:0; }
-.row { display:flex; justify-content:space-between; gap:12px; font-weight:600; }
-.now { display:flex; gap:14px; align-items:center; } .now img { width:96px; height:96px; border-radius:10px; object-fit:cover; background:var(--line); }
-.now strong { display:block; font-size:18px; overflow-wrap:anywhere; } .source { display:flex; align-items:center; gap:10px; min-height:36px; font-weight:400; margin:0; }
-#controls button { font-size:22px; padding:6px 20px; } .source input { width:20px; height:20px; margin:0; } summary { cursor:pointer; }
-pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:260px; overflow:auto; margin:10px 0 0; }
-</style>
+<link rel="icon" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <main>
-  <h1 id="title"></h1>
-  <p class="soft"><span id="intro"></span> <strong id="name"></strong> <span id="version"></span></p>
+  <header><img src="/icon.png" alt=""><div><h1 id="name"></h1><div class="soft"><span id="intro"></span><small id="version"></small></div></div></header>
+  <p id="trouble" class="bad" role="status" style="margin:12px 0 0" hidden></p>
   <div id="relay" hidden>
     <section>
       <div class="now"><img id="art" alt="" hidden><div><strong id="track"></strong><span id="artist"></span><div class="soft" id="from"></div></div></div>
-      <div class="choices" style="margin:12px 0 0" id="controls">
+      <div class="row" style="margin:12px 0 0" id="controls">
         <button data-a="previous">⏮︎</button><button data-a="play_pause">⏯︎</button><button data-a="next">⏭︎</button>
       </div>
     </section>
+    <section><div class="head"><h2 data-t="profiles"></h2></div><div id="profiles"></div></section>
+    <section><div class="head"><h2 data-t="speakers"></h2><span class="soft" id="speakersStatus" role="status"></span></div><div id="speakers"></div></section>
     <section>
-      <h2 data-t="sources"></h2>
-      <p class="source">✓ AirPlay</p>
-      <p class="source" id="spotify"></p>
-      <p class="source" id="caldera"></p>
-      <p class="soft" data-t="sourcesHelp"></p>
-      <label class="source"><input type="checkbox" id="silence"><span data-t="silence"></span></label>
-      <p class="soft" data-t="silenceHelp"></p>
-      <label class="source"><input type="checkbox" id="keep"><span data-t="keep"></span></label>
-      <p class="soft" data-t="keepHelp"></p>
-      <a class="button" id="speakers" data-t="speakers"></a>
-    </section>
-    <section>
-      <h2 data-t="films"></h2>
-      <label class="source"><input type="checkbox" id="listen"><span data-t="listen"></span></label>
-      <p class="soft" id="filmsHelp"></p>
-      <p id="filmsStatus" role="status"></p>
-      <label class="source"><input type="checkbox" id="replace"><span data-t="replace"></span></label>
-      <p class="soft" data-t="replaceHelp"></p>
-      <label class="source"><input type="checkbox" id="evening"><span data-t="evening"></span></label>
-      <label class="source"><span data-t="bass"></span><input type="range" id="bass" style="flex:1; width:auto; max-width:280px" min="-12" max="6" step="1"><output id="bassValue"></output></label>
+      <div class="head"><h2 data-t="films"></h2><span class="soft" id="filmsStatus" role="status"></span></div>
+      <label><input type="checkbox" id="listen"><span><span data-t="listen"></span><small class="soft" id="filmsHelp"></small></span></label>
+      <label><input type="checkbox" id="replace"><span><span data-t="replace"></span><small class="soft" id="parts"></small></span></label>
+      <label><input type="checkbox" id="evening"><span data-t="evening"></span></label>
+      <label class="band"><span data-t="bass"></span><input type="range" id="bass" min="-12" max="6" step="1"><output id="bassValue"></output></label>
       <div id="filmsList"></div>
-      <a class="button" href="/report.txt" target="_blank" data-t="report"></a>
     </section>
+    <section><details><summary data-t="sound"></summary>
+      <label><input type="checkbox" id="sound"><span><span data-t="soundOn"></span><small class="soft" data-t="soundHelp"></small></span></label>
+      <div id="eq"></div>
+    </details></section>
+    <section><details id="settings"><summary data-t="settings"></summary>
+      <label class="field"><span data-t="called"></span><input type="text" id="called" maxlength="40" autocomplete="off"></label>
+      <label class="field"><span data-t="icon"></span><select id="model"></select><small class="soft" data-t="iconHelp"></small></label>
+      <label><input type="checkbox" id="silence"><span><span data-t="silence"></span><small class="soft" data-t="silenceHelp"></small></span></label>
+      <label><input type="checkbox" id="keep"><span><span data-t="keep"></span><small class="soft" data-t="keepHelp"></small></span></label>
+      <h2 style="margin:14px 0 4px" data-t="sources"></h2>
+      <div id="spotify"></div><div id="caldera"></div>
+      <p class="soft" data-t="sourcesHelp"></p>
+    </details></section>
   </div>
-  <details id="measure" style="margin-top:20px"><summary data-t="measure"></summary>
-  <section aria-live="off">
-    <h2 data-t="now"></h2>
-    <div class="big" id="lead">–</div>
-    <p id="verdict"></p>
-    <p class="soft" id="detail"></p>
-  </section>
-  <section>
-    <label for="label" data-t="label"></label>
-    <input id="label" maxlength="80" autocomplete="off" placeholder="Mac, YouTube, Safari">
-    <p class="soft" data-t="labelHelp"></p>
-  </section>
-  <section>
-    <h2 data-t="announced"></h2>
-    <div class="choices" id="choices"></div>
-    <p class="soft" data-t="announcedHelp"></p>
-  </section>
-  <section>
-    <h2 data-t="sessions"></h2>
-    <div id="sessions"></div>
-    <div class="choices" style="margin:12px 0 0">
-      <a class="button" href="/report.txt" target="_blank" data-t="report"></a>
-      <button id="clear" data-t="clear"></button>
+  <section><details id="tools"><summary data-t="tools"></summary>
+    <div class="row">
+      <a class="button" id="calibration" data-t="calibration" hidden></a><a class="button" id="sub" data-t="sub" hidden></a>
+      <a class="button" href="/report.txt" target="_blank" data-t="report"></a><a class="button" id="report2" href="/sender/report.txt" target="_blank" data-t="report2" hidden></a>
     </div>
-  </section>
-  </details>
-  <section><details><summary data-t="log"></summary><pre id="log"></pre></details></section>
+    <details id="measure"><summary data-t="measure"></summary>
+      <div class="big" id="lead">–</div><p id="verdict"></p><p class="soft" id="detail"></p>
+      <label class="field"><span data-t="label"></span><input type="text" id="label" maxlength="80" autocomplete="off" placeholder="Mac, YouTube, Safari"><small class="soft" data-t="labelHelp"></small></label>
+      <p style="margin:12px 0 6px" data-t="announced"></p><div class="row" id="choices"></div><p class="soft" data-t="announcedHelp"></p>
+      <div id="sessions"></div><button id="clear" data-t="clear"></button>
+    </details>
+    <details><summary data-t="log"></summary><pre id="log"></pre><pre id="log2"></pre></details>
+  </details></section>
 </main>
-<script>
+<script type="module">
+import { mount } from "/speakers.mjs";
 const T = {
-  en: { title:"How far ahead does the audio arrive?", intro:"This test speaker plays nothing. Choose it as the AirPlay output:",
-    titleRelay:"What comes in", introRelay:"Choose this output in your app:", previous:"Previous", play_pause:"Play / pause", next:"Next",
+  en: { intro:"Measures only, no sender is set: choose it as the AirPlay output.",
+    introRelay:"AirPlay output for the house.", previous:"Previous", play_pause:"Play / pause", next:"Next",
     sources:"Sources", spotifyStates:{ off:"– Spotify: its container isn't connected", key:"– Spotify: a key is missing", login:"– Spotify: choose the speaker in its app once", ready:"✓ Spotify connected" }, setUp:"Set up", calderaOn:"✓ Caldera connected", calderaOff:"– Caldera (Plex): its container isn't connected",
-    sourcesHelp:"The last one that starts is heard, the others are paused. Only AirPlay keeps the picture in sync.", speakers:"Speakers, sound and profiles", silence:"Guess the pause from the silence (trial)",
-    silenceHelp:"For an app that doesn't say that it pauses. A sudden stop in the music may be taken for a pause: about 2 seconds of sound are then lost.", keep:"Keep the sound during a pause (trial)",
+    sourcesHelp:"The last one that starts is heard, the others are paused. Only AirPlay keeps the picture in sync.", speakers:"Speakers", profiles:"Profiles", sound:"Equalizer", soundOn:"Levels and equalizer", soundHelp:"Off: the sound goes through untouched. Turning it on reconnects the speakers for about 3 seconds. Each speaker's own is in its settings.",
+    settings:"Settings", called:"Name", icon:"AirPlay icon", iconHelp:"What the iPhone shows. A change stops the sound for a few seconds. If the output misbehaves, go back to Speaker.", models:{ speaker:"Speaker", homepod:"HomePod", homepod_mini:"HomePod mini", airport:"AirPort Express" },
+    tools:"Tools and reports", calibration:"Calibrate the delays", sub:"Set a subwoofer", report2:"Speakers' report", versions:(a, b) => `The two containers have different versions (${a} and ${b}): update both.`,
+    noParts:"No speaker has a part yet: choose it in each one's settings, \"5.1 film\".", parts:{ front:"In front", back:"Back", stereo:"Stereo" }, silence:"Guess the pause from the silence",
+    silenceHelp:"For an app that doesn't say that it pauses. A sudden stop in the music may be taken for a pause: about 2 seconds of sound are then lost.", keep:"Keep the sound during a pause",
     keepHelp:"The speakers keep the 2 seconds that were already sent, and play them first: the sound comes back sooner. For AirPlay, and only if all the chosen speakers are in instant pause.", measure:"AirPlay measurements",
     nothing:"Nothing is playing.", untitled:"Sound without a title", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
-    films:"5.1 films (trial)", listen:"Recognise the film", noPlex:"Set the Plex address in the container's settings first.",
+    films:"5.1 films", listen:"Recognise the film", noPlex:"Set the Plex address in the container's settings first.",
     filmsHelp:"The router looks for the sound it receives in the file on Plex, and writes the result down. This alone changes nothing you hear.",
-    replace:"Play the film's 5.1 instead of the stereo", replaceHelp:"Choose each speaker's part first, in the settings of the speakers. Both containers need this version. When the film isn't recognised, the stereo is played.",
+    replace:"Play the film's 5.1 instead of the stereo",
     evening:"Evening: less bass, loud scenes held back", bass:"Bass",
     filmStates:{ idle:"", nothing:"Plex says that no film is playing.", searching:"Looking for the place in the film…", recognised:"Film recognised.", trouble:"Plex doesn't answer as expected, see the log." },
     film:"Film", recognised:"recognised", ofTime:"of the time", found:"first found after", unknown:"not recognised so far", noSurround:"stereo track",
@@ -115,20 +80,23 @@ const T = {
     noplay:"Stream open, but the order to play never arrived.", stuck:"Nothing playable: the audio is dated too far ahead.", early:"dated too far ahead", gaps:"holes", cut:"connection cut",
     announced:"Latency announced to the sender", none:"None",
     announcedHelp:"After a change, deselect the speaker and select it again.",
-    sessions:"Measurements", empty:"None yet.", report:"Full report", clear:"Delete all", log:"Log",
+    sessions:"Measurements", empty:"None yet.", report:"Router's report", clear:"Delete all", log:"Log",
     confirm:"Delete all the measurements?", realtime:"real time", buffered:"buffered", median:"median", min:"min", starts:"first packet", ready:"enough lead after", never:"never",
     wait:"Measuring…", good:"Enough lead for a relay in sync.", tight:"Tight: wired speakers only, probably.",
     bad:"Not enough lead: the picture would be early.", says:"announced", offline:"The container doesn't answer." },
-  fr: { title:"Avec quelle avance le son arrive-t-il ?", intro:"Cette enceinte de test ne joue aucun son. Choisis-la comme sortie AirPlay :",
-    titleRelay:"Ce qui entre", introRelay:"Choisis cette sortie dans ton app :", previous:"Précédent", play_pause:"Lecture / pause", next:"Suivant",
+  fr: { intro:"Mesures seulement, aucun sender n'est réglé : choisis-la comme sortie AirPlay.",
+    introRelay:"La sortie AirPlay de la maison.", previous:"Précédent", play_pause:"Lecture / pause", next:"Suivant",
     sources:"Sources", spotifyStates:{ off:"– Spotify : son conteneur n'est pas connecté", key:"– Spotify : il manque la clé", login:"– Spotify : choisis une fois l'enceinte dans son app", ready:"✓ Spotify connecté" }, setUp:"Régler", calderaOn:"✓ Caldera connecté", calderaOff:"– Caldera (Plex) : son conteneur n'est pas connecté",
-    sourcesHelp:"La dernière lancée s'entend, les autres sont mises en pause. Seul AirPlay garde l'image et le son synchro.", speakers:"Enceintes, son et profils", silence:"Deviner la pause au silence (essai)",
-    silenceHelp:"Pour une app qui ne dit pas qu'elle se met en pause. Un arrêt net dans la musique peut être pris pour une pause : environ 2 secondes de son sont alors perdues.", keep:"Garder le son pendant la pause (essai)",
+    sourcesHelp:"La dernière lancée s'entend, les autres sont mises en pause. Seul AirPlay garde l'image et le son synchro.", speakers:"Enceintes", profiles:"Profils", sound:"Égaliseur", soundOn:"Niveaux et égaliseur", soundHelp:"Désactivé : le son passe intact. L'activer reconnecte les enceintes pendant environ 3 secondes. Celui de chaque enceinte est dans ses réglages.",
+    settings:"Réglages", called:"Nom", icon:"Icône AirPlay", iconHelp:"Celle que montre l'iPhone. Un changement coupe le son quelques secondes. Si la sortie se comporte mal, reviens à Enceinte.", models:{ speaker:"Enceinte", homepod:"HomePod", homepod_mini:"HomePod mini", airport:"AirPort Express" },
+    tools:"Outils et rapports", calibration:"Calibrer les délais", sub:"Régler le caisson", report2:"Rapport des enceintes", versions:(a, b) => `Les deux conteneurs n'ont pas la même version (${a} et ${b}) : mets les deux à jour.`,
+    noParts:"Aucune enceinte n'a de rôle : choisis-le dans les réglages de chacune, « Film 5.1 ».", parts:{ front:"Devant", back:"Arrière", stereo:"Stéréo" }, silence:"Deviner la pause au silence",
+    silenceHelp:"Pour une app qui ne dit pas qu'elle se met en pause. Un arrêt net dans la musique peut être pris pour une pause : environ 2 secondes de son sont alors perdues.", keep:"Garder le son pendant la pause",
     keepHelp:"Les enceintes gardent les 2 secondes déjà envoyées et commencent par elles : le son revient plus vite. Pour AirPlay, et seulement si toutes les enceintes choisies sont en pause instantanée.", measure:"Mesures AirPlay",
     nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
-    films:"Films en 5.1 (essai)", listen:"Reconnaître le film", noPlex:"Renseigne d'abord l'adresse de Plex dans les réglages du conteneur.",
+    films:"Films en 5.1", listen:"Reconnaître le film", noPlex:"Renseigne d'abord l'adresse de Plex dans les réglages du conteneur.",
     filmsHelp:"Le routeur cherche le son reçu dans le fichier sur Plex et note le résultat. Cette option seule ne change rien à ce que tu entends.",
-    replace:"Jouer le 5.1 du film à la place de la stéréo", replaceHelp:"Choisis d'abord le rôle de chaque enceinte, dans les réglages des enceintes. Les deux conteneurs doivent avoir cette version. Quand le film n'est pas reconnu, c'est la stéréo qui joue.",
+    replace:"Jouer le 5.1 du film à la place de la stéréo",
     evening:"Soirée : moins de graves, scènes fortes retenues", bass:"Graves",
     filmStates:{ idle:"", nothing:"D'après Plex, aucun film n'est en lecture.", searching:"Je cherche l'endroit du film…", recognised:"Film reconnu.", trouble:"Plex ne répond pas comme prévu, voir le journal." },
     film:"Film", recognised:"reconnu", ofTime:"du temps", found:"trouvé au bout de", unknown:"pas encore reconnu", noSurround:"piste stéréo",
@@ -137,7 +105,7 @@ const T = {
     noplay:"Flux ouvert, mais l'ordre de lecture n'est jamais arrivé.", stuck:"Rien de jouable : le son est daté trop loin dans le futur.", early:"daté trop en avance", gaps:"trous", cut:"connexion coupée",
     announced:"Latence annoncée à l'émetteur", none:"Aucune",
     announcedHelp:"Après un changement, désélectionne l'enceinte puis choisis-la de nouveau.",
-    sessions:"Mesures", empty:"Aucune pour l'instant.", report:"Rapport complet", clear:"Tout effacer", log:"Journal",
+    sessions:"Mesures", empty:"Aucune pour l'instant.", report:"Rapport du routeur", clear:"Tout effacer", log:"Journal",
     confirm:"Effacer toutes les mesures ?", realtime:"temps réel", buffered:"tampon", median:"médiane", min:"min", starts:"premier paquet", ready:"avance suffisante après", never:"jamais",
     wait:"Mesure en cours…", good:"Assez d'avance pour un relais synchro.", tight:"Juste : sans doute seulement avec des enceintes câblées.",
     bad:"Pas assez d'avance : l'image serait en avance sur le son.", says:"annoncé", offline:"Le conteneur ne répond pas." },
@@ -145,6 +113,7 @@ const T = {
 const lang = navigator.language.startsWith("fr") ? "fr" : "en", t = T[lang], $ = id => document.getElementById(id);
 document.documentElement.lang = lang;
 document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
+for (const [v, name] of Object.entries(t.models)) $("model").append(new Option(name, v));
 const ms = v => v == null ? "–" : v + " ms";
 
 async function post(path, body) {
@@ -167,11 +136,13 @@ for (const k of ["replace", "evening"]) $(k).onchange = () => post("/api/inputs"
 const showBass = () => $("bassValue").textContent = `${$("bass").value > 0 ? "+" : ""}${$("bass").value} dB`;
 $("bass").oninput = showBass;
 $("bass").onchange = () => { post("/api/inputs", { bass:Number($("bass").value) }); $("bass").blur(); };
+$("called").onchange = () => { post("/api/settings", { name:$("called").value }); $("called").blur(); };
+$("model").onchange = () => { post("/api/settings", { model:$("model").value }); $("model").blur(); };
 $("clear").onclick = () => confirm(t.confirm) && post("/api/clear", {});
 
 function line(s) {
   const div = document.createElement("div"); div.className = "session";
-  const row = document.createElement("div"); row.className = "row";
+  const row = document.createElement("div"); row.className = "line";
   const name = document.createElement("span"), value = document.createElement("span");
   name.textContent = `#${s.number} ${s.label || s.sender.model || ""}`;
   value.textContent = s.verdict == "noplay" || s.verdict == "stuck" ? t[s.verdict] : ms(s.usable); value.className = s.verdict;
@@ -213,15 +184,17 @@ function showSpotify(now) {
     $("spotify").append(a);
   }
 }
-let relay = null;
+let relay = null, version = "", speakers = null;
 function showRelay(s) {
   if (relay !== s.relay) {  // at the first answer
     relay = s.relay;
-    $("relay").hidden = !relay; $("measure").open = !relay;
-    $("title").textContent = relay ? t.titleRelay : t.title; $("intro").textContent = relay ? t.introRelay : t.intro;
+    $("relay").hidden = !relay; $("tools").open = $("measure").open = !relay;
+    $("intro").textContent = relay ? t.introRelay : t.intro;
+    for (const id of ["calibration", "sub", "report2"]) $(id).hidden = !relay;
+    if (relay) mount({ status:$("speakersStatus"), list:$("speakers"), profiles:$("profiles"), sound:$("sound"), eq:$("eq") }, { base:"/sender", onState:showSpeakers });
   }
   if (!relay) return;
-  const p = s.playing, on = p.state != "idle";
+  const p = s.playing, on = p.state != "idle", sender = s.sender.includes(":") ? `http://${s.sender}` : `http://${s.sender}:8091`;
   $("track").textContent = on ? p.title || t.untitled : t.nothing;
   $("artist").textContent = on ? [p.artist, p.album].filter(Boolean).join(" · ") : "";
   $("from").textContent = on ? t.sourceNames[p.source] : "";
@@ -231,11 +204,28 @@ function showRelay(s) {
   showSpotify(s.spotify); $("silence").checked = s.silence; $("keep").checked = s.keep;
   showFilms(s.films);
   $("caldera").textContent = s.caldera ? t.calderaOn : t.calderaOff;
-  $("speakers").href = s.sender.includes(":") ? `http://${s.sender}/` : `http://${s.sender}:8091/`;
+  $("calibration").href = `${sender}/calibration`; $("sub").href = `${sender}/sub`;
+  if (document.activeElement !== $("called")) $("called").value = s.name;
+  if (document.activeElement !== $("model")) $("model").value = s.model;
+}
+// What the sender says, through us
+function showSpeakers(s) {
+  speakers = s;
+  if (!s) return;
+  const chosen = (s.speakers || []).filter(x => x.chosen), part = names => names.map(x => x.name).join(", ");
+  const parts = ["front", "back", "stereo"].map(k => [t.parts[k], part(chosen.filter(x => x.film.startsWith(k)))]).filter(([, names]) => names);
+  $("parts").textContent = chosen.some(x => x.film != "stereo") ? parts.map(p => p.join(" : ")).join(" · ") : t.noParts;
+  $("log2").textContent = s.log.join("\n");
+  trouble();
+}
+function trouble(text = "") {
+  if (!text && speakers && version && speakers.version != version) text = t.versions(version, speakers.version);
+  $("trouble").textContent = text; $("trouble").hidden = !text;
 }
 function show(s) {
   showRelay(s);
-  $("name").textContent = s.name; $("version").textContent = `(${s.version})`;
+  version = s.version; trouble();
+  $("name").textContent = document.title = s.name; $("version").textContent = version;
   if (document.activeElement !== $("label")) $("label").value = s.label;
   document.querySelectorAll("#choices button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v == s.announced));
   const c = s.sessions.at(-1), live = c && c.last_packet && s.now - c.last_packet < 3;
@@ -248,7 +238,7 @@ function show(s) {
 }
 async function refresh() {
   try { show(await (await fetch("/api/state")).json()); }
-  catch { $("verdict").textContent = t.offline; }
+  catch { trouble(t.offline); }
   setTimeout(refresh, 1000);
 }
 refresh();

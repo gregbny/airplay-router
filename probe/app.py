@@ -5,6 +5,7 @@ events it sends, and serves the results on a small web page. With SENDER set, th
 the sender's container (see relay.py and sender.py). Standard library only.
 """
 
+import http.client
 import json
 import os
 import signal
@@ -14,6 +15,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import zlib
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,11 +30,15 @@ import relay
 VERSION = os.environ.get("VERSION", "dev")
 PORT = int(os.environ.get("PORT") or 8091)
 AIRPLAY_PORT = int(os.environ.get("AIRPLAY_PORT") or 7000)
-NAME = os.environ.get("NAME") or "Maison (test)"
+NAME = (os.environ.get("NAME") or "Maison").removesuffix(" (test)")  # its default was once "Maison (test)"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 RUN_DIR = Path(os.environ.get("RUN_DIR", "/run/probe"))
 HERE = Path(__file__).parent
 SENDER = os.environ.get("SENDER", "").strip()  # address of the sender's container
+# What we say we are: iPhones and Macs choose the icon by it. The first one is what shairport-sync says by default.
+MODELS = {"speaker": "ShairportSync", "homepod": "AudioAccessory6,1", "homepod_mini": "AudioAccessory5,1", "airport": "AirPort10,115"}
+# The sender's pages and orders, for our page: one address is enough to set everything
+SENDER_GET, SENDER_POST = ("/api/state", "/report.txt"), ("/api/speaker", "/api/sound", "/api/profile")
 RELAY_LEAD = 1.3  # seconds: how long before its play time the audio goes to the sender
 
 BUCKET_MS = 5  # width of the lead time histogram's buckets
@@ -324,8 +331,14 @@ class Session:
         }
 
 
+PAGE_FILES = {"/speakers.mjs": ("speakers.mjs", "text/javascript"), "/style.css": ("style.css", "text/css"),
+              "/icon.png": ("icon.png", "image/png")}
+
+
 class Probe:
     """All the measurements, and the settings of the test."""
+
+    FILES = PAGE_FILES
 
     def __init__(self, data_dir, run_dir):
         self.lock = threading.Lock()
@@ -350,8 +363,11 @@ class Probe:
         self.bass = 0.0  # dB, in the films
         self.silence = False  # a realtime stream that goes silent at once is paused
         self.services = None
+        self.name, self.model = NAME, "speaker"
         self.load()
         self.write_latency()
+        if self.forwarder:
+            self.forwarder.name = self.name
 
     def load(self):
         try:
@@ -359,6 +375,10 @@ class Probe:
             self.films, self.silence, self.replace, self.evening = (saved.get(k) is True for k in ("films", "silence", "replace", "evening"))
             if type(saved.get("bass")) in (int, float):
                 self.bass = max(-12.0, min(6.0, float(saved["bass"])))
+            if saved.get("model") in MODELS:
+                self.model = saved["model"]
+            if type(saved.get("name")) is str and saved["name"].strip():
+                self.name = saved["name"].strip()[:40]
             if self.keep:
                 self.keep.switch(saved.get("keep") is True)
         except (OSError, ValueError, AttributeError):
@@ -376,7 +396,8 @@ class Probe:
     def save(self):
         sessions = self.all_sessions()
         self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence, "keep": self.keeps(),
-                                               "replace": self.replace, "evening": self.evening, "bass": self.bass}))
+                                               "replace": self.replace, "evening": self.evening, "bass": self.bass, "model": self.model,
+                                               **({"name": self.name} if self.name != NAME else {})}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
             json.dumps({"announced": self.announced, "label": self.label, "sessions": sessions})
@@ -519,7 +540,42 @@ class Probe:
         if pause:
             self.router.airplay("paused", True)
 
+    def identity(self, values):
+        """Another name or icon in the AirPlay menus: shairport-sync tells them when it starts."""
+        name, model = values.get("name", self.name), values.get("model", self.model)
+        if type(name) is not str or model not in MODELS:
+            raise ValueError("name or model")
+        name = " ".join(name.split())[:40] or NAME
+        if (name, model) == (self.name, self.model):
+            return
+        with self.lock:
+            self.name, self.model = name, model
+            self.save()
+        write_receiver_config(name, model)
+        self.add_log("probe", f"now called {name}, with the icon of a {model}")
+        if self.forwarder:
+            self.forwarder.name = name
+            self.forwarder.send(relay.control_record(name=name))
+        if self.services and "shairport" in self.services.processes:
+            self.services.processes["shairport"].terminate()  # it is started again
+
+    def pass_on(self, path, values=None):
+        """An answer of the sender's container, for our page: its status, body and type."""
+        if not SENDER or path not in (SENDER_GET if values is None else SENDER_POST):
+            return 404, b'{"error": "not found"}', "application/json"
+        address = SENDER if ":" in SENDER else f"{SENDER}:{PORT}"
+        data = None if values is None else json.dumps(values).encode()
+        request = urllib.request.Request(f"http://{address}{path}", data, {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=5 if values is None else 20) as response:
+                return response.status, response.read(), response.headers.get_content_type()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read(), "application/json"
+        except (OSError, http.client.HTTPException) as error:
+            return 502, json.dumps({"error": f"the sender doesn't answer: {error}"}).encode(), "application/json"
+
     def settings(self, values):
+        self.identity(values)
         with self.lock:
             if "announced" in values:
                 announced = values["announced"]
@@ -584,7 +640,8 @@ class Probe:
     def state(self):
         with self.lock:
             return {
-                "name": NAME,
+                "name": self.name,
+                "model": self.model,
                 "version": VERSION,
                 "announced": self.announced,
                 "label": self.label,
@@ -666,7 +723,9 @@ def make_handler(probe, page=HERE / "index.html"):
                 self.reply(200, probe.report(), "text/plain")
             elif self.path == "/pauses.wav" and getattr(probe, "keep", None):
                 self.reply(200, probe.keep.sounds(), "audio/wav")
-            elif self.path in getattr(probe, "FILES", {}):
+            elif self.path.startswith("/sender/") and hasattr(probe, "pass_on"):
+                self.reply(*probe.pass_on(self.path[len("/sender"):]))
+            elif self.path in probe.FILES:
                 name, content_type = probe.FILES[self.path]
                 self.reply(200, (HERE / name).read_bytes(), content_type)
             else:
@@ -680,6 +739,8 @@ def make_handler(probe, page=HERE / "index.html"):
                 values = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if not isinstance(values, dict):
                     raise ValueError("an object is expected")
+                if self.path.startswith("/sender/") and hasattr(probe, "pass_on"):
+                    return self.reply(*probe.pass_on(self.path[len("/sender"):], values))
                 if not probe.post(self.path, values):
                     return self.reply(404, {"error": "not found"})
             except (ValueError, TypeError, KeyError) as error:
@@ -711,7 +772,7 @@ def write_avahi_config(interface, host):
     )
 
 
-def write_receiver_config():
+def write_receiver_config(name=NAME, model="speaker"):
     # blockaudio without a reader (no SENDER): the audio is thrown away, nothing is played.
     # The sender's volume goes to the speakers, so the audio itself is left at full scale.
     lead = RELAY_LEAD if SENDER else 0.1
@@ -720,7 +781,7 @@ def write_receiver_config():
     # relay a long one lets the lead be measured, up to 5 seconds.
     decoded = lead + 0.3 if SENDER else float(os.environ.get("PROBE_DECODED") or 5)  # the other for the tests
     Path("/etc/shairport-sync.conf").write_text(
-        f'general = {{\n  name = "{quote(NAME)[:50]}";\n  port = {AIRPLAY_PORT};\n'
+        f'general = {{\n  name = "{quote(name)[:50]}";\n  model = "{MODELS[model]}";\n  port = {AIRPLAY_PORT};\n'
         '  output_backend = "blockaudio";\n  mdns_backend = "avahi";\n'
         '  ignore_volume_control = "yes";\n'
         f"  audio_backend_buffer_desired_length_in_seconds = {lead};\n"
@@ -785,7 +846,7 @@ def main():
     interface = chosen_interface()
     probe.add_log("probe", f"airplay-router {VERSION}, interface {interface or 'any'}")
     write_avahi_config(interface, "airplay-router")
-    write_receiver_config()
+    write_receiver_config(probe.name, probe.model)
     if probe.forwarder:
         probe.forwarder.ear = probe.ear
         probe.ear.play = lambda start, sound: probe.forwarder.send(relay.film_record(start, sound))

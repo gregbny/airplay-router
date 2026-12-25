@@ -283,6 +283,49 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(ask("POST", "/api/clear", "{}")[0], 200)
         self.assertEqual(self.probe.state()["sessions"], [])
 
+    def test_name_and_icon(self):
+        written = []
+        self.addCleanup(setattr, app, "write_receiver_config", app.write_receiver_config)
+        app.write_receiver_config = lambda *values: written.append(values)
+        self.probe.post("/api/settings", {"name": "  La  Maison ", "model": "homepod"})
+        self.probe.post("/api/settings", {"name": "La Maison"})  # nothing new: the sound isn't cut for it
+        self.assertEqual(written, [("La Maison", "homepod")])
+        for bad in ({"model": "toaster"}, {"name": 3}, {"model": ["homepod"]}):
+            self.assertRaises((ValueError, TypeError), self.probe.post, "/api/settings", bad)
+        again = app.Probe(self.path, self.path)
+        self.assertEqual((again.name, again.model), ("La Maison", "homepod"))
+        again.post("/api/settings", {"name": " "})  # back to the container's
+        self.assertEqual(app.Probe(self.path, self.path).name, app.NAME)
+
+    def test_the_senders_page_through_ours(self):
+        asked = []
+
+        class Sender:
+            FILES = {}
+            state = staticmethod(lambda: {"version": "x"})
+            report = staticmethod(lambda: "report")
+
+            def post(self, path, values):
+                asked.append((path, values))
+                if "bad" in values:
+                    raise ValueError("bad")
+                return True
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler(Sender()))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(setattr, app, "SENDER", app.SENDER)
+        app.SENDER = f"127.0.0.1:{server.server_port}"
+        self.assertEqual(self.probe.pass_on("/api/state"), (200, b'{"version": "x"}', "application/json"))
+        self.assertEqual(self.probe.pass_on("/report.txt"), (200, b"report", "text/plain"))
+        self.assertEqual(self.probe.pass_on("/api/speaker", {"id": "1"})[0], 200)
+        self.assertEqual(self.probe.pass_on("/api/speaker", {"bad": 1})[0], 400)
+        for path, values in (("/calibration", None), ("/api/calibration", {}), ("/api/speaker", None), ("//x/api/state", None)):
+            self.assertEqual(self.probe.pass_on(path, values)[0], 404, path)
+        self.assertEqual(asked, [("/api/speaker", {"id": "1"}), ("/api/speaker", {"bad": 1})])
+        server.shutdown()
+        server.server_close()
+        self.assertEqual(self.probe.pass_on("/api/state")[0], 502)
+
     def test_helpers(self):
         header = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
         routes = (header + "docker0 000011AC 00000000 0001 0 0 0 0000FFFF 0 0 0\n"

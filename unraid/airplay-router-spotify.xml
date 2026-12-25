@@ -12,6 +12,7 @@
   <Overview>Optional: Spotify Soloist, Spotify's own player without a screen, heard through airplay-router. It is downloaded from Spotify at the first start and renewed by itself. Its page then helps to enter the key of a Premium account.</Overview>
   <Category>MediaServer:Music</Category>
   <WebUI>http://[IP]:[PORT:8091]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/gregbny/airplay-router/dev/unraid/icons/airplay-router-spotify.png</Icon>
   <TemplateURL>https://raw.githubusercontent.com/gregbny/airplay-router/dev/unraid/airplay-router-spotify.xml</TemplateURL>
   <ExtraParams>--restart=unless-stopped</ExtraParams>
   <Config Name="Router address" Target="ROUTER" Default="" Mode="" Description="IP address of the airplay-router container (the receiver, not the sender)." Type="Variable" Display="always" Required="true" Mask="false"></Config>

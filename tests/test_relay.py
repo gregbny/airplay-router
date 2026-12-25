@@ -282,6 +282,67 @@ class SenderTest(unittest.TestCase):
     def test_never_offers_its_own_input(self):
         self.assertEqual([s["name"] for s in self.sender.speakers()], ["Cuisine", "Salon"])
 
+    def test_the_chosen_speakers_stay_chosen(self):
+        self.outputs.append({"id": "5", "name": "Neighbour", "type": "AirPlay 2", "selected": False, "volume": 50, "offset_ms": 0})
+        cuisine, salon = self.outputs[:2]
+
+        def look(times):
+            self.puts.clear()
+            for _ in range(times):
+                self.sender.keep_chosen()
+            return self.puts
+
+        self.assertEqual(look(3), [])  # learned from OwnTone the first time
+        self.assertEqual([s["chosen"] for s in self.sender.speakers()], [True, True, False])
+        cuisine["selected"] = False  # refused, says OwnTone
+        self.assertEqual(look(1), [])  # it may only be connecting again
+        self.assertEqual(look(5), [("1", {"selected": True})])  # once
+        self.sender.control({"connected": True})
+        self.assertEqual(look(5), [("1", {"selected": True})])  # and with each source
+        cuisine["selected"] = True
+        look(1)
+
+        # After a restart, and OwnTone's database lost. A speaker is found later than the others.
+        self.sender = again = sender.Sender(self.path)
+        again.ask = lambda path, method="GET", body=None: {"outputs": self.outputs} if method == "GET" else self.puts.append((path[-1], body))
+        cuisine["selected"] = salon["selected"] = False
+        self.outputs.remove(salon)
+        self.assertEqual(look(4), [("1", {"selected": True})])
+        cuisine["selected"] = True
+        self.outputs.append(salon)
+        self.assertEqual(look(4), [("2", {"selected": True})])
+        salon["selected"] = True
+
+        # The user's word, not what OwnTone does by itself
+        again.post("/api/speaker", {"id": "2", "selected": False})
+        self.outputs[-2]["selected"] = True  # the neighbour's: not ours to choose
+        salon["selected"] = False
+        self.assertEqual(look(4), [])
+        self.assertEqual({s["name"] for s in again.speakers() if s["chosen"]}, {"Cuisine"})
+        self.assertEqual(json.loads((self.path / "sender.json").read_text())["chosen"], ["1"])
+
+    def test_unticked_while_learning(self):
+        self.sender.speakers()
+        self.sender.post("/api/speaker", {"id": "1", "selected": False})
+        self.sender.speakers()  # OwnTone still says it is selected
+        self.sender.control({"connected": True})
+        self.assertEqual({s["name"] for s in self.sender.speakers() if s["chosen"]}, {"Salon"})
+
+    def test_a_profile_chooses_the_speakers_and_is_the_current_one(self):
+        self.outputs[0]["selected"] = False
+        self.sender.post("/api/profile", {"action": "save", "name": "Film"})
+        self.assertEqual(self.sender.state()["profile"], "Film")
+        self.sender.post("/api/speaker", {"id": "1", "selected": True})
+        self.assertIsNone(self.sender.state()["profile"])
+        self.sender.post("/api/profile", {"action": "apply", "name": "Film"})
+        self.assertEqual((self.sender.state()["profile"], self.sender.chosen), ("Film", {"2"}))
+
+    def test_the_virtual_speaker_is_hidden_under_its_new_name(self):
+        self.outputs[2]["name"] = "La Maison"
+        self.assertEqual(len(self.sender.speakers()), 3)
+        self.sender.control({"name": "La Maison"})
+        self.assertEqual([s["name"] for s in self.sender.speakers()], ["Cuisine", "Salon"])
+
     def test_a_fixed_speaker_gets_only_the_first_volume(self):
         self.sender.change({"id": "2", "follow": False})
         for values in ({"session": True}, {"volume": 20}, {"volume": 30}):

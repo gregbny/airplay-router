@@ -93,7 +93,7 @@ print(plistlib.loads(body)["audioLatencies"][0]["outputLatencyMicros"])
 wait("announced latency in /info", lambda: subprocess.run(
     ["docker", "exec", "probe", "python3", "-c", INFO], capture_output=True, text=True).stdout.strip() == "500000")
 
-def output(name="Maison (test)"):
+def output(name="Maison"):
     found = [o for o in ask(OWNTONE + "/api/outputs")["outputs"] if o["name"] == name]
     return found and found[0]
 speaker = wait("speaker discovered", output)
@@ -122,7 +122,7 @@ def speakers():
 ask(OWNTONE + "/api/player/stop", "PUT")
 time.sleep(3)  # the relay plays what it already has, before the silence
 wait("relay speakers", lambda: {"Room", "Direct", "Refusing"} <= set(speakers()))
-assert "Maison (test)" not in speakers()
+assert "Maison" not in speakers()
 for name in ("Room", "Refusing"):
     ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "selected": True})
     ask(SENDER + "/api/speaker", "POST", {"id": speakers()[name]["id"], "buffered": True})
@@ -335,4 +335,23 @@ def calibrate(channel):
 
 calibrate("both")
 calibrate("right")  # OwnTone then has two streams
+
+# The speakers stay chosen after a restart, even if OwnTone has forgotten them. All through the router's page.
+subprocess.run("docker exec sender sh -c 'pkill owntone; rm -f $(find / -xdev -name songs3.db)' ; docker restart sender", shell=True, check=True)
+def through():
+    try:
+        return {s["name"]: s for s in ask(PROBE + "/sender/api/state")["speakers"] or []}
+    except OSError:
+        return {}
+wait("speakers chosen again", lambda: all(through().get(n, {}).get("selected") for n in ("Room", "Refusing")), 90)
+print("\n".join(l for l in sender_log().splitlines() if "left out" in l), flush=True)
+assert "is chosen but was left out" in sender_log() and not through().get("Direct", {}).get("chosen")
+
+# Another name and icon
+INFO = INFO.replace('["audioLatencies"][0]["outputLatencyMicros"]', '["model"]')
+ask(PROBE + "/api/settings", "POST", {"name": "Chez nous", "model": "homepod"})
+wait("new icon", lambda: subprocess.run(["docker", "exec", "probe", "python3", "-c", INFO], capture_output=True, text=True).stdout.strip() == "AudioAccessory6,1", 30)
+wait("new name", lambda: output("Chez nous"), 60)
+time.sleep(5)
+assert "Chez nous" not in through() and "Maison" not in through(), through().keys()
 PY
