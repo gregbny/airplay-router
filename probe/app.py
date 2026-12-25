@@ -252,7 +252,7 @@ class Session:
         self.ignored = 0
         self.early = []  # leads too long to be measured: the player holds the audio back
         self.gaps = []  # seconds without a packet while playing
-        self.asked = self.holes = 0  # packets lost on the way: asked again, never come (8 ms of silence each)
+        self.asked = self.holes = 0  # packets lost on the way: asked again, never come (the sound jumps over 8 ms each time)
         self.burst = None  # of these, not in the log yet: [since, asked, holes]
         self.cut = False  # the connection ended while playing
         self.play_time = None  # start of play, on the probe's clock; None when paused

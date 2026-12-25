@@ -130,7 +130,7 @@ index eaa7c8f..d034bb4 100644
    bnum_dump("Random value of s:\n", s);
  #endif
 diff --git a/player.c b/player.c
-index c103822..97e0400 100644
+index c103822..c188638 100644
 --- a/player.c
 +++ b/player.c
 @@ -92,6 +92,7 @@
@@ -197,7 +197,19 @@ index c103822..97e0400 100644
          }
          start_of_missing_frame_run = -1;
          missing_frame_run_count = 0;
-@@ -2866,6 +2889,10 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
+@@ -2370,6 +2393,11 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
+             debug_conn(2, conn, "packet %u is empty.", conn->ab_read);
+           else
+             debug_conn(3, conn, "packet %u not ready.", conn->ab_read);
++#ifdef CONFIG_AIRPLAY_2
++          // airplay-router: it never came, the sound goes on without it
++          if (conn->airplay_type == ap_2 && conn->airplay_stream_type == realtime_stream)
++            probe_event("{\"ev\":\"hole\",\"conn\":%d}", conn->connection_number);
++#endif
+           conn->ab_read++;
+           conn->last_seqno_read++; // don' let it trigger the missing packet warning...
+         }
+@@ -2866,6 +2894,10 @@ static abuf_t *buffer_get_frame(rtsp_conn_info *conn, int resync_requested) {
      if (!curframe->ready) {
        // debug(1, "Supplying a silent frame for frame %u", read);
        conn->missing_packets++;
