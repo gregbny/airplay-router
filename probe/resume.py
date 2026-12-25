@@ -43,9 +43,9 @@ def sent_again(before, after, window=0.15, alike=0.8):
     return found
 
 
-def after(tail, sound, alike=0.9):
+def after(tail, sound, alike=0.8):
     """The bytes of `sound` to leave out when it begins before the end of `tail`, which was already played: all until
-    after it. None if it isn't there."""
+    after it. None if it isn't there. At another rate the samples fall elsewhere: 0.93 for the same noise."""
     import numpy as np
 
     a, b = (np.frombuffer(x, "<i2").astype(np.float64).reshape(-1, 2).mean(axis=1) for x in (tail, sound))

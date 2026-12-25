@@ -81,7 +81,7 @@ jobs:
           load: true
           tags: airplay-router:test
           cache-from: type=gha
-      - run: for t in film upmix surround; do docker run --rm -v "$PWD:/src:ro" --entrypoint python3 airplay-router:test /src/tests/test_$t.py || exit 1; done
+      - run: for t in film upmix surround inputs; do docker run --rm -v "$PWD:/src:ro" --entrypoint python3 airplay-router:test /src/tests/test_$t.py || exit 1; done
         timeout-minutes: 3
       - run: tests/films.sh airplay-router:test
         timeout-minutes: 8

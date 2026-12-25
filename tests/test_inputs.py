@@ -324,6 +324,7 @@ class InputsTest(unittest.TestCase):
             expected = music[:size] + before + music
             self.assertEqual(heard[: len(expected) - size], expected[: len(expected) - size])
 
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "no numpy")
     def test_nothing_is_lost_nor_heard_twice_at_a_pause_of_caldera(self):
         """It forgets what it had ready, then goes back as it was told: up to the sample, the sound goes on."""
         size, frame = inputs.Caldera.CHUNK, inputs.relay.FRAME

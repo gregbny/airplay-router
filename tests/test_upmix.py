@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "probe"))
+import ear  # noqa: E402
 import listener  # noqa: E402
 import ring  # noqa: E402
 import sound  # noqa: E402
@@ -79,7 +80,7 @@ class ListenerTest(unittest.TestCase):
         begin = 10**12
         for i in range(0, len(stereo), n):
             if i == 5 * n:  # ticked while it plays
-                one.set({"upmix": True, "films": False, "mixes": [sound.film({"voices": 0, "front": None, "surround": None, "bass": None}), None, None, None]})
+                one.set({"upmix": True, "find": False, "mixes": [sound.film({"voices": 0, "front": None, "surround": None, "bass": None}), None, None, None]})
             one.hear(begin + i * 10**9 // RATE, stereo[i : i + n].tobytes())
         self.assertAlmostEqual(played[0][0], begin + 5 * n * 10**9 / RATE, delta=30_000)  # nothing from before
         out = np.concatenate([np.frombuffer(audio, "<i2").reshape(-1, ring.FRAME // 2) for _, audio in played]) / 32768
@@ -90,10 +91,15 @@ class ListenerTest(unittest.TestCase):
         np.testing.assert_allclose(out[late, 2:4], source[late], atol=1e-3)  # a speaker without a part: the stereo, in step
         likeness = np.corrcoef(out[late, 0], source[late, 0])[0, 1]
         self.assertGreater(likeness, 0.97)
-        one.set({"upmix": False, "films": False})
+        one.set({"upmix": False, "find": False})
         count = len(played)
         one.hear(begin + len(stereo) * 10**9 // RATE, stereo[:n].tobytes())
         self.assertEqual(len(played), count)
+
+    def test_the_page_still_has_the_films(self):
+        one = ear.Ear("plex", "", lambda *line: None)
+        one.switch(True, True)
+        self.assertEqual({k: one.state()[k] for k in ("on", "upmix", "films")}, {"on": True, "upmix": True, "films": []})
 
     def test_after_a_jump_nothing_covers_what_was_before(self):
         played = []

@@ -272,7 +272,7 @@ class Listener:
     def set(self, values):
         self.replace, self.evening = values.get("replace") is True, values.get("evening") is True
         self.bass, self.mixes = float(values.get("bass") or 0), values.get("mixes")
-        self.films = self.plex is not None and values.get("films") is not False
+        self.films = self.plex is not None and values.get("find") is not False
         if (values.get("upmix") is True) != bool(self.upmix):
             self.upmix = None if self.upmix else Upmix()
 

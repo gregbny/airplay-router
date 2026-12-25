@@ -32,7 +32,7 @@ class Ear:
         self.status = "idle"
         self.films = []  # numbers of each film, see listener.Watched
         self.runs = 0
-        self.settings = {"replace": False, "evening": False, "bass": 0, "mixes": None, "films": False, "upmix": False}  # no mixes: a sender that hasn't told them
+        self.settings = {"replace": False, "evening": False, "bass": 0, "mixes": None, "find": False, "upmix": False}  # no mixes: a sender that hasn't told them
         self.play = lambda start, sound: None  # what the speakers get instead of the stereo, see stage.py
         self.new_settings = False
 
@@ -41,7 +41,7 @@ class Ear:
 
     def switch(self, on, upmix=False):
         self.on, self.upmix = on and bool(self.address), upmix
-        self.set(films=self.on, upmix=upmix)
+        self.set(find=self.on, upmix=upmix)
         if not self.on:
             self.status = "idle"
         if not self.on and not upmix:
