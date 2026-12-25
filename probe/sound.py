@@ -79,6 +79,15 @@ def in_step(mixes):
     return [m and {**m, "late": [k for k in loudest if m[k] is not None and m[k] < loudest[k] - IN_STEP]} for m in mixes]
 
 
+def soften(mixes, strength):
+    """These mixes when each speaker keeps some of the stereo: at 1 as they are, near 0 all of them play everything."""
+    def level(db):
+        gain = 1 - strength + strength * (0 if db is None else 10 ** (db / 20))
+        return 20 * math.log10(gain) if gain > 0.001 else None
+
+    return in_step([m and {**m, **{k: level(m[k]) for k in PARTS}} for m in mixes])
+
+
 def plan(speakers, eq=FLAT):
     """{id: {delay in ms, film (0 for the stereo, else its place in the ring), channel, level, eq}} -> {id: text of its file}. What would clip lowers all the speakers
     alike, so that they keep their balance."""

@@ -18,6 +18,7 @@ import urllib.request
 import numpy as np
 
 import relay
+from sound import soften
 from stage import Stage, samples
 from surround import LOW, QUIET, RATE, Film, Follower, low_rate
 from upmix import SIZE, Upmix
@@ -165,7 +166,7 @@ class Listener:
         self.plex, self.say = plex, say
         self.play = play  # the sound of the film
         self.films, self.replace, self.evening, self.bass, self.mixes = plex is not None, False, False, 0.0, None
-        self.upmix, self.stage = None, Stage()  # for all that isn't a film found: see upmix.py
+        self.upmix, self.strength, self.stage = None, 1.0, Stage()  # for all that isn't a film found: see upmix.py
         self.sessions = []
         self.trouble = None
         self.watched = None
@@ -229,6 +230,8 @@ class Listener:
             first = min(self.upmix.nothing, len(stereo))
             self.upmix.nothing -= first
             if first < len(stereo):
+                if share[first:].mean() < 0.5:  # a guess: it may be softened, not the film itself
+                    self.stage.mixes = soften(self.stage.mixes, self.strength)
                 out = self.stage.push(before[first:], (guess * (1 - share) + six)[first:], np.ones(len(stereo) - first))
                 self.play(start + (first - SIZE) * NS // RATE, samples(out))
         self.tell()
@@ -273,6 +276,7 @@ class Listener:
         self.replace, self.evening = values.get("replace") is True, values.get("evening") is True
         self.bass, self.mixes = float(values.get("bass") or 0), values.get("mixes")
         self.films = self.plex is not None and values.get("find") is not False
+        self.strength = float(values.get("strength") or 100) / 100
         if (values.get("upmix") is True) != bool(self.upmix):
             self.upmix = None if self.upmix else Upmix()
 

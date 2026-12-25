@@ -96,6 +96,33 @@ class ListenerTest(unittest.TestCase):
         one.hear(begin + len(stereo) * 10**9 // RATE, stereo[:n].tobytes())
         self.assertEqual(len(played), count)
 
+    def test_the_strength(self):
+        """The towers keep the voices as the guess weakens, later than the speakers in front, which get the rest back."""
+        towers, front = sound.film({"voices": None, "front": 0, "surround": 0, "bass": 0}), sound.film({"voices": 0, "front": None, "surround": None, "bass": None})
+        mixes = [towers, front, None, None]
+        whole = sound.soften(mixes, 1)
+        self.assertEqual((whole[0]["voices"], whole[1]["bass"], whole[2]), (None, None, None))
+        half = sound.soften(mixes, 0.5)
+        self.assertAlmostEqual(half[0]["voices"], -6, delta=0.1)
+        self.assertEqual((half[0]["late"], half[1]["voices"], half[1]["late"]), (["voices"], 0, ["front"]))
+        weak = sound.soften(mixes, 0.1)
+        self.assertGreater(min(m[k] for m in weak[:2] for k in sound.PARTS), -1)
+        self.assertEqual([m["late"] for m in weak[:2]], [[], []])
+
+        def voices(strength):
+            played = []
+            one = listener.Listener(None, lambda **values: None, lambda start, audio: played.append(np.frombuffer(audio, "<i2").reshape(-1, 8)))
+            one.set({"upmix": True, "mixes": mixes, "strength": strength})
+            stereo = (np.random.default_rng(1).standard_normal((3 * RATE, 1)) * [1, 1] * 1600).astype("<i2")
+            for i in range(0, len(stereo), 4410):
+                one.hear(i * 10**9 // RATE, stereo[i : i + 4410].tobytes())
+            loud = np.sqrt(np.mean(np.concatenate(played)[2 * RATE :].astype(float) ** 2, 0))
+            return 20 * np.log10(loud[0] / loud[2])
+
+        self.assertLess(voices(100), -10)  # only their bass is left in the towers
+        self.assertAlmostEqual(voices(50), -6, delta=1.5)
+        self.assertGreater(voices(10), -1.5)
+
     def test_the_page_still_has_the_films(self):
         one = ear.Ear("plex", "", lambda *line: None)
         one.switch(True, True)

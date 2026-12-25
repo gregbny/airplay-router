@@ -372,6 +372,7 @@ class Probe:
         self.films = False  # recognise the films
         self.replace = self.evening = self.upmix = False  # and play their 5.1, with the loud parts held back
         self.bass = 0.0  # dB, in the films
+        self.strength = 60  # %, of a 5.1 made out of the stereo: how far it goes from the stereo
         self.silence = False  # a realtime stream that goes silent at once is paused
         self.services = None
         self.name, self.model = NAME, "speaker"
@@ -386,6 +387,8 @@ class Probe:
             self.films, self.silence, self.replace, self.evening, self.upmix = (saved.get(k) is True for k in ("films", "silence", "replace", "evening", "upmix"))
             if type(saved.get("bass")) in (int, float):
                 self.bass = max(-12.0, min(6.0, float(saved["bass"])))
+            if type(saved.get("strength")) is int:
+                self.strength = max(10, min(100, saved["strength"]))
             if saved.get("model") in MODELS:
                 self.model = saved["model"]
             if type(saved.get("name")) is str and saved["name"].strip():
@@ -407,7 +410,7 @@ class Probe:
     def save(self):
         sessions = self.all_sessions()
         self.inputs_file.write_text(json.dumps({"films": self.films, "silence": self.silence, "keep": self.keeps(),
-                                               "replace": self.replace, "evening": self.evening, "upmix": self.upmix, "bass": self.bass, "model": self.model,
+                                               "replace": self.replace, "evening": self.evening, "upmix": self.upmix, "strength": self.strength, "bass": self.bass, "model": self.model,
                                                **({"name": self.name} if self.name != NAME else {})}))
         temporary = self.file.with_suffix(".tmp")
         temporary.write_text(
@@ -609,12 +612,16 @@ class Probe:
         elif path == "/api/control" and self.router:
             self.router.control(values.get("action"))
         elif path == "/api/inputs" and self.router and any(
-                type(values.get(k)) is bool for k in ("films", "silence", "keep", "replace", "evening", "upmix")) | ("bass" in values):
+                type(values.get(k)) is bool for k in ("films", "silence", "keep", "replace", "evening", "upmix")) | ("bass" in values or "strength" in values):
             with self.lock:
                 if "bass" in values:
                     if type(values["bass"]) not in (int, float) or not -12 <= values["bass"] <= 6:
                         raise ValueError("bass")
                     self.bass = float(values["bass"])
+                if "strength" in values:
+                    if type(values["strength"]) is not int or not 10 <= values["strength"] <= 100:
+                        raise ValueError("strength")
+                    self.strength = values["strength"]
                 for k in ("films", "silence", "replace", "evening", "upmix"):
                     if type(values.get(k)) is bool:
                         setattr(self, k, values[k])
@@ -627,7 +634,7 @@ class Probe:
         return True
 
     def tell_ear(self):
-        self.ear.set(replace=self.replace, evening=self.evening, bass=self.bass)
+        self.ear.set(replace=self.replace, evening=self.evening, bass=self.bass, strength=self.strength)
         if (self.films, self.upmix) != (self.ear.on, self.ear.upmix):
             self.ear.switch(self.films, self.upmix)
 
