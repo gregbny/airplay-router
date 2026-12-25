@@ -554,8 +554,7 @@ class Probe:
         write_receiver_config(name, model)
         self.add_log("probe", f"now called {name}, with the icon of a {model}")
         if self.forwarder:
-            self.forwarder.name = name
-            self.forwarder.send(relay.control_record(name=name))
+            self.forwarder.rename(name)
         if self.services and "shairport" in self.services.processes:
             self.services.processes["shairport"].terminate()  # it is started again
 

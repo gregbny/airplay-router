@@ -2,6 +2,7 @@ import io
 import json
 import threading
 import os
+import socket
 import struct
 import sys
 import tempfile
@@ -233,6 +234,23 @@ class GoingOnTest(unittest.TestCase):
                 pipe.write(b"".join(block(1, 1_000_000_000 + i * 352 * 1_000_000_000 // 44100, FRAMES) for i in range(26)))
             self.assertTrue(done.wait(5))
             self.assertIn("never seen", logs[0][1])
+
+    def test_a_new_name_reaches_a_sender_that_has_restarted(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        server.settimeout(5)
+        self.addCleanup(setattr, relay, "RELAY_PORT", relay.RELAY_PORT)
+        relay.RELAY_PORT = server.getsockname()[1]
+        forwarder = relay.Forwarder("127.0.0.1", lambda *line: None)
+        self.addCleanup(forwarder.close)
+        forwarder.name = "Maison"
+        forwarder.set_percent(30)
+        server.accept()[0].close()
+        time.sleep(0.05)
+        forwarder.rename("Chez nous")  # on the dead connection it would be lost without an error
+        stream = server.accept()[0].makefile("rb")
+        magic, length, _ = relay.RECORD.unpack(stream.read(relay.RECORD.size))
+        self.assertEqual((magic, json.loads(stream.read(length))), (relay.CONTROL, {"name": "Chez nous"}))
 
     def test_the_sender_takes_the_next_connection(self):
         class Server:

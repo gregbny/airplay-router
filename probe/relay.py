@@ -293,6 +293,15 @@ class Forwarder:
         `begin`: even if the volume isn't known."""
         self.send(control_record(connected=True, begin=begin))
 
+    def rename(self, name):
+        """Told on a new connection: the sender may have restarted since the last order, and what is sent
+        on the old one would be lost without an error."""
+        with self.lock:
+            self.name = name
+            self.close()
+            self.retry = 0
+            self.connect()
+
     def session(self):
         self.quiet_until, self.asked = 0, False
         self.send(control_record(session=True))
