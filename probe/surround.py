@@ -24,6 +24,7 @@ QUIET = 3e-4  # -70 dBFS: nothing to compare
 SAME = 0.25  # at most this much of the energy may differ, on a second
 WRONG = 0.6  # and on a single chunk
 SEARCH = (3, 6, 10, 15)  # seconds of sound to look for: short first, then longer
+DOUBT = 0.02  # more than this differs: perhaps another language, the same but for the voices. The right one: 0.006 at home
 FADE = RATE // 20
 
 
@@ -231,6 +232,8 @@ class Follower:
         self.log = []
         self.checks = self.slips = 0
         self.received = 0
+        self.comparing = None  # the thread that looks at the other tracks
+        self.better = None  # what it found: (the film followed then, where, the other film, by how much it is shifted, mix, error)
         self.best = 0.0, 1.0  # of the last search: the likeness, the share of the energy that differs
 
     def restart(self):
@@ -240,6 +243,8 @@ class Follower:
         self.next, self.playing, self.mix = None, False, Mix()
         self.gain = None  # of the last chunk
         self.errors, self.audible, self.due, self.bad = [], 0, SEARCH[0], 0
+        self.compare_at, self.compare_every = 3 * RATE, 3 * RATE  # received since then
+        self.since = 0
         self.recent = self.recent[:0]
 
     def push(self, stereo):
@@ -249,6 +254,7 @@ class Follower:
             self.audible += len(stereo)
         if self.next is None and not self.search():
             return None, np.zeros(len(stereo), np.float32)
+        self.other_track(len(stereo))
         six = self.film.read(self.next - len(stereo) if self.fresh else self.next, len(stereo))
         if self.fresh:  # the search already counted this chunk
             self.next -= len(stereo)
@@ -272,6 +278,38 @@ class Follower:
             self.near -= len(recent) / RATE
             self.recent = recent
         return six * gain, share
+
+    def other_track(self, n):
+        """Two languages are the same between the voices: the wrong one may have been found. Looked at beside the
+        rest, as reading another track takes a while."""
+        if self.better:
+            (film, run, other, shift, mix, error), self.better = self.better, None
+            if film is self.film and run is self.log[-1]:
+                self.film, self.mix, self.errors, self.bad = other, mix, [], 0
+                self.next += shift
+                self.say("another track", error=error)
+        self.since += n
+        total = np.sum(self.errors, axis=0) if self.errors else (0, 1)
+        if self.since < self.compare_at or len(self.films) < 2 or self.fresh or self.comparing or total[0] < DOUBT * total[1]:
+            return
+        self.compare_every = min(60 * RATE, 2 * self.compare_every)
+        self.compare_at = self.since + self.compare_every
+        heard = self.recent[: len(self.recent) - n][-3 * RATE :]
+        self.comparing = threading.Thread(target=self.compare, args=(self.film, self.log[-1], heard.copy(), self.next - len(heard)), daemon=True)
+        self.comparing.start()
+
+    def compare(self, film, run, heard, frame):
+        try:
+            now, best = self.measure(film, heard, frame)[0], None
+            for other in self.films:
+                if other is film:
+                    continue
+                error, at, mix = self.measure(other, heard, frame)
+                if error < now / 2 and (not best or error < best[5]) and abs(at - frame) <= RATE // 20:
+                    best = film, run, other, at - frame, mix, error
+            self.better = best
+        finally:
+            self.comparing = None
 
     def fade(self, good, n):
         before, self.playing = self.playing, good

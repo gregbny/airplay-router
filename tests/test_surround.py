@@ -64,6 +64,27 @@ class Follow(unittest.TestCase):
         play(self.follower, self.part(10, 5, ENGLISH))
         self.assertIs(self.follower.film, self.follower.films[1])
 
+    def test_the_right_language_is_found_again(self):
+        """Before the first voices the languages are the same: the wrong one may be followed."""
+        quiet = [f.copy() for f in (FRENCH, ENGLISH)]
+        for f in quiet:
+            f[: 20 * RATE, 2] = 0
+            f[:, 2] *= 0.5
+        for wanted in (0, 1):
+            follower = Follower([Memory(f) for f in quiet])
+            results = []
+            for part in (self.part(10, 8, quiet[wanted]), self.part(18, 12, quiet[wanted])):
+                results += play(follower, part)
+                if follower.film is not follower.films[1 - wanted] and len(results) == 80:
+                    follower.film = follower.films[1 - wanted]  # as it may happen
+            if follower.comparing:
+                follower.comparing.join()
+            self.assertIs(follower.film, follower.films[wanted])
+            at, six, share = results[-1]
+            self.assertEqual(share.min(), 1)
+            start = 18 * RATE + at
+            np.testing.assert_allclose(six, quiet[wanted][start : start + CHUNK] * 0.5, atol=0.01)
+
     def test_something_else_is_never_replaced(self):
         for _, _, share in play(self.follower, film(20, 9)[:, :2]):
             self.assertEqual(share.max(), 0)

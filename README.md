@@ -192,6 +192,9 @@ right amount of bass. Tested in simulated rooms only.
 start at once and build up their lead while playing, so each start is measured apart: the lead of
 its first packet, and the time until the lead reaches 500 ms. 500 ms or more is good, 300 to 500 ms is tight.
 
+To listen to something odd, open `http://<router-ip>:8091/heard.wav` right after it: the last minute of sound given to the
+speakers, whatever the source. It is only kept in memory.
+
 The report also shows what went wrong: audio dated too far ahead to be played (`early`), holes of
 more than a second in the stream (`gaps`) and connections lost while playing (`cut`). Its log has
 the sender's requests and our answers (paths and sizes only), the anchors and the changes of clock.

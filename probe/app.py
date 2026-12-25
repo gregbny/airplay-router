@@ -100,8 +100,11 @@ class Wire:
     Headers only: the content is neither read nor kept.
     """
 
+    FULL = 1000  # bytes: a packet of something long
+
     def __init__(self, port):
         self.port = port
+        self.full = 0  # how many of them in a row
         self.lines = deque(maxlen=1500)
         self.flows = {}  # (address, port) of the sender -> [its first seq, ours, its next, ours]
         self.audio = deque(maxlen=900)  # [second, sender, kB]: a buffered stream's audio is on TCP
@@ -135,6 +138,14 @@ class Wire:
         if size > 0 and start < 2**31:
             flow[2 + ours] = max(flow[2 + ours], start + size)
         names = "".join(name for bit, name in ((2, "S"), (1, "F"), (4, "R")) if flags & bit)
+        if size >= self.FULL and not flags & 7:  # a picture is 1.5 MB: its thousand lines would push out all the rest
+            self.full += 1
+            if self.full > 3:
+                return
+        elif size:
+            self.full = 0
+        elif self.full > 3 and not flags & 7:
+            return  # an acknowledgement in the middle of it
         clock = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d}"
         self.lines.append(
             f"{clock} {socket.inet_ntoa(address)}:{key[1]} {'<-' if ours else '->'}"
@@ -720,6 +731,8 @@ def make_handler(probe, page=HERE / "index.html"):
                 self.reply(200, picture, kind) if picture else self.reply(404, {"error": "no artwork"})
             elif self.path == "/report.txt":
                 self.reply(200, probe.report(), "text/plain")
+            elif self.path == "/heard.wav" and getattr(probe, "forwarder", None):
+                self.reply(200, keep.wav(probe.forwarder.heard.sound()), "audio/wav")
             elif self.path == "/pauses.wav" and getattr(probe, "keep", None):
                 self.reply(200, probe.keep.sounds(), "audio/wav")
             elif self.path.startswith("/sender/") and hasattr(probe, "pass_on"):

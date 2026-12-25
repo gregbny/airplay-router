@@ -190,7 +190,7 @@ class Keep:
         fade, waiting, normal, faded, shift = self.fade, self.waiting, self.normal, self.faded, max(0, shift)
         self.reset()
         for start, audio in waiting:  # a short pause: the end of the sound isn't there yet
-            self.forwarder.send(relay.audio_record(start, audio))
+            self.forwarder.play(start, audio)
         if fade:  # what comes next is heard at its time: the sound kept ends sooner, so it starts later
             shift += ns(fade[1])
             self.over, self.rising = (fade[0] + shift, fade[1]), normal
@@ -230,7 +230,7 @@ class Keep:
     def give(self, start, chunk):
         if self.type == REALTIME and chunk.strip(b"\0"):
             self.given.append(chunk)
-        self.forwarder.send(relay.audio_record(start, chunk))
+        self.forwarder.play(start, chunk)
 
     @alone
     def settle(self):

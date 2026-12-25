@@ -274,6 +274,24 @@ class GoingOnTest(unittest.TestCase):
         self.assertEqual(len(served), 2)
 
 
+class HeardTest(unittest.TestCase):
+    def test_what_the_speakers_got(self):
+        heard, now = relay.Heard(), time.monotonic_ns()
+        second = lambda value: bytes([value]) * (relay.RATE * relay.FRAME // 10)
+        for i in range(5):
+            heard.add(now - 1_000_000_000 + i, second(1))
+        for i in range(5):
+            heard.add(now + 1_000_000_000 + i, second(2))
+        heard.cut()  # it wasn't heard
+        for i in range(50):
+            heard.add(now + 2_000_000_000 + i, second(0))
+        heard.add(now + 9_000_000_000, second(3))
+        self.assertEqual(heard.sound(), second(1) * 5 + second(0) * 10 + second(3))
+        for i in range(700):
+            heard.add(now + 10_000_000_000 + i, second(4))
+        self.assertEqual(heard.sound(), second(4) * 600)
+
+
 class SenderTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

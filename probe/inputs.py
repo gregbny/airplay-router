@@ -200,7 +200,7 @@ class Router:
 
     def send(self, name, play_time, audio):
         if self.offer(name, audio):
-            self.forwarder.send(relay.audio_record(play_time, audio))
+            self.forwarder.play(play_time, audio)
 
     def cut(self, name):
         with self.lock:

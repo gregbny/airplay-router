@@ -174,6 +174,39 @@ def control_record(**values):
     return RECORD.pack(CONTROL, len(body), 0) + body
 
 
+class Heard:
+    """The last minute of sound given to the speakers, whatever the source and after all that is done to it. Only in
+    memory: to listen to what is odd, see /heard.wav. A silence of more than a second is shortened."""
+
+    SECONDS = 60
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.chunks = deque()  # (play time, audio)
+        self.size = self.silent = 0
+
+    def add(self, start, audio):
+        with self.lock:
+            self.silent = 0 if audio.strip(b"\0") else self.silent + len(audio)
+            if self.silent > RATE * FRAME:
+                return
+            self.chunks.append((start, audio))
+            self.size += len(audio)
+            while self.size > self.SECONDS * RATE * FRAME:
+                self.size -= len(self.chunks.popleft()[1])
+
+    def cut(self):
+        """What the speakers had in advance isn't heard."""
+        now = time.monotonic_ns()
+        with self.lock:
+            while self.chunks and self.chunks[-1][0] >= now:
+                self.size -= len(self.chunks.pop()[1])
+
+    def sound(self):
+        with self.lock:
+            return b"".join(audio for _, audio in self.chunks)
+
+
 class Forwarder:
     """Receiver side: from the blockaudio pipe to the sender's container."""
 
@@ -201,6 +234,7 @@ class Forwarder:
         self.resume = resume.Resume(log)
         self.router = None  # when there are other sources than AirPlay, see inputs.py
         self.keep = None  # see keep.py
+        self.heard = Heard()
 
     def start(self, pipe):
         if not os.path.exists(pipe):
@@ -243,7 +277,7 @@ class Forwarder:
             if self.keep:
                 self.keep.forward(start, chunk)
             else:
-                self.send(audio_record(start, chunk))
+                self.play(start, chunk)
             if sound:
                 self.sound_until = self.source_until
             if self.ear:
@@ -279,6 +313,7 @@ class Forwarder:
         """The sound stops now, or jumps: what the speakers have in advance must not be heard."""
         if self.keep:
             self.keep.reset()
+        self.heard.cut()
         self.send(control_record(cut=True))
 
     def set_volume(self, db):
@@ -292,6 +327,10 @@ class Forwarder:
         """A sender is there: its stream comes a second or two later, the speakers can get ready.
         `begin`: even if the volume isn't known."""
         self.send(control_record(connected=True, begin=begin))
+
+    def play(self, start, audio):
+        self.heard.add(start, audio)
+        self.send(audio_record(start, audio))
 
     def rename(self, name):
         """Told on a new connection: the sender may have restarted since the last order, and what is sent

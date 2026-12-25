@@ -119,6 +119,13 @@ class ProbeTest(unittest.TestCase):
         self.assertTrue(lines[3].endswith("AGAIN") and not lines[2].endswith("AGAIN"))
         self.assertIn("<- - seq=1 len=0 ack=3", lines[4])
         self.assertNotIn("secret", "".join(lines))
+        for i in range(2000):  # a picture: only its beginning is told
+            frame(False, 24, 3 + 1400 * i, 701, 1400)
+            frame(True, 16, 701, 3 + 1400 * i, 0)
+        frame(False, 24, 3 + 1400 * 2000, 701, 5)
+        frame(False, 4, 3 + 1400 * 2000 + 5, 701, 0)
+        self.assertEqual(len(wire.lines), 5 + 6 + 2)
+        self.assertIn(" R ", wire.lines[-1])
         frame(False, 2, 1, 0, 0, port=41000)  # the sender's audio connection
         for _ in range(3):
             frame(False, 24, 2, 0, 6, port=41000)
