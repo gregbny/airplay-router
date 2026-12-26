@@ -65,6 +65,10 @@ Speakers follow the volume of the device that plays. Untick that for a speaker t
 drives, such as a WiiM with [wiim-volsync](https://github.com/gregbny/wiim-volsync): it then gets the
 volume once, when the stream starts.
 
+So that nothing starts too loud: after an hour without a sound, whatever plays starts at 20 % at most, and speakers that were
+turned down meanwhile (known through [wiim-volsync](https://github.com/gregbny/wiim-volsync)) stay so. A video's volume isn't
+passed on to the music. After four hours, a speaker's own buttons don't start the last music again: its app still does.
+
 The delay of a speaker (positive = later) lines it up with the others. It may
 have decimals. The first delay of a speaker, and a change of more than 25 ms, silence it for about 3 seconds
 while it connects again; smaller changes are heard at once. A WiiM's own multiroom delay, which

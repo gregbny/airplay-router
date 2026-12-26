@@ -398,6 +398,7 @@ class SenderTest(unittest.TestCase):
         self.sender.change({"id": "2", "follow": False})
         for values in ({"session": True}, {"volume": 20}, {"volume": 30}):
             self.sender.control(values)
+            self.sender.receiver.head = 1  # it plays
         self.assertEqual(self.puts, [("1", {"volume": 20}), ("2", {"volume": 20}), ("1", {"volume": 30})])
         saved = json.loads((self.path / "sender.json").read_text())
         self.assertEqual((saved["fixed"], saved["buffered"], saved["channels"]), (["2"], [], {}))
@@ -408,10 +409,28 @@ class SenderTest(unittest.TestCase):
         self.puts.clear()
         self.sender.control({"adopted": 36})  # they have it already
         self.assertEqual((self.puts, self.sender.volume), ([], 36))
+        self.sender.add_log("owntone", "player: The AirPlay 2 device 'Cuisine' failed")  # it connects again with what OwnTone has
+        deadline = time.monotonic() + 2
+        while not self.puts and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.puts, [("1", {"volume": 36})])
+        self.puts.clear()
         for output in self.outputs:
             output["volume"] = 50  # what OwnTone believes
         self.sender.control({"volume": 50})
         self.assertEqual(self.puts, [("1", {"volume": 50}), ("2", {"volume": 50})])
+
+    def test_the_volume_set_on_released_speakers_is_the_one_they_connect_with(self):
+        self.sender.control({"session": True})
+        self.sender.control({"volume": 84})
+        for output in self.outputs:
+            output["volume"] = 84
+        self.sender.receiver.head = 1
+        self.sender.control({"adopted": 6})
+        self.sender.receiver.head = None  # a long pause
+        self.puts.clear()
+        self.sender.control({"volume": 6})  # the next start
+        self.assertEqual(self.puts, [("1", {"volume": 6}), ("2", {"volume": 6})])
 
     def test_speakers_get_ready_as_soon_as_a_sender_connects(self):
         begun = []

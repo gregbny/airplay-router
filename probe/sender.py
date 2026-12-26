@@ -133,6 +133,8 @@ class Sender:
         self.log.append(f"{time.strftime('%H:%M:%S')} {source}: {line}")
         if source == "owntone" and (failed := DROPPED.search(line)):
             self.dropped.add(failed[1])
+            if self.unsure:  # OwnTone connects Apple's speakers again by itself, with the last volume it gave them
+                threading.Thread(target=self.recall, args=(failed[1],), daemon=True).start()
         if source == "owntone" and (refused := REFUSED.search(line)):
             self.try_again(refused[1])
         if source == "owntone" and (connected := CONNECTED.search(line)):
@@ -493,7 +495,7 @@ class Sender:
             self.volume, self.unsure = int(values["adopted"]), True
         if "volume" in values:
             self.volume = int(values["volume"])
-            self.apply_volume(everyone=self.new_session)
+            self.apply_volume(everyone=self.new_session or not self.receiver.head)  # none is connected: they will all take it
             if self.new_session:
                 self.receiver.begin()  # only now: the speakers get their volume when they connect
             self.new_session = False
@@ -532,6 +534,11 @@ class Sender:
             if (speaker["follow"] or everyone) and (speaker["volume"] != self.volume or self.unsure):
                 self.put(speaker["id"], {"volume": self.volume})
         self.unsure = False
+
+    def recall(self, name):
+        for speaker in self.speakers() or []:
+            if speaker["name"] == name and self.volume is not None:
+                self.put(speaker["id"], {"volume": self.volume})
 
     def put(self, speaker, values):
         try:

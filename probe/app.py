@@ -925,7 +925,7 @@ def main():
         inputs.Spotify(probe.router).start()
         inputs.Caldera(probe.router).start()
         probe.volsync.start()
-        probe.forwarder.on_command = probe.router.control
+        probe.forwarder.on_command = probe.router.button
         threading.Thread(target=probe.router.announce, daemon=True).start()
     listen(probe, RUN_DIR)
     probe.wire.listen(probe.add_log)

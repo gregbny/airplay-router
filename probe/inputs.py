@@ -57,6 +57,9 @@ class Router:
     COVER_TRIES = 4
     JUMP, TOP = 25, 88  # points, %: from so far to the top at once, it's an app that believes the volume was at 100%.
     # Caldera's own is, and the Calderas of the house tell each other: one step down from there is 94
+    REST_NS, GENTLE = 3600 * NS, 20  # %: after that long without a sound nothing starts louder, be it the film of last night
+    WOKEN_NS = 2 * NS
+    FORGET_NS = 4 * 3600 * NS  # a speaker's button, or the phone that shows what it played, doesn't start it again after that
 
     def __init__(self, forwarder, log, run_dir):
         self.forwarder = forwarder
@@ -72,10 +75,41 @@ class Router:
         self.starting_until = 0  # play was asked, its sound isn't there yet
         self.airplay_volume = None  # dB
         self.volume_timer = None
+        self.softened = None  # dB: AirPlay's volume that was too loud to start with. The phone tells it again after each pause
+        self.given = -self.REST_NS  # when AirPlay last told a volume
+        self.moved = -self.REST_NS  # when the active source's slider last moved
+        self.last_sound = time.monotonic_ns()
+        self.woken = -self.WOKEN_NS
+        self.speakers = lambda: None  # the volume they have themselves, if it is known
         forwarder.router = self
 
     def sounding(self):
         return time.monotonic_ns() - self.heard < self.QUIET_NS
+
+    def wake(self, sound=False):
+        """Whether it has given the volume. Needs the lock, and comes before the sound, or before the speakers connect: they get this volume then. It may have
+        been turned down on them meanwhile, and the last one here may be that of a film."""
+        now, volume = time.monotonic_ns(), self.forwarder.volume
+        asleep = now > self.awake_until and now - self.woken > self.WOKEN_NS
+        rested = now - max(self.last_sound, self.moved) > self.REST_NS
+        if volume is None or not (asleep or sound and rested and volume > self.GENTLE):
+            return False
+        wanted, self.woken = volume, now
+        if asleep and not (self.active == AIRPLAY and self.given > self.last_sound):  # else the phone's slider has just told it
+            theirs = self.speakers()
+            wanted = volume if theirs is None else min(volume, theirs)
+        if rested:
+            wanted = min(wanted, self.GENTLE)
+        self.forwarder.set_percent(wanted)  # even the same one: OwnTone may have kept an older one
+        if wanted == volume:
+            return True
+        self.log("inputs", f"starts at the volume {wanted}, not {volume}: {'a long silence' if rested else 'the speakers were turned down'}")
+        if self.active == AIRPLAY:
+            self.softened = self.airplay_volume
+        elif self.active:
+            threading.Thread(target=self.sources[self.active].set_volume, args=(wanted,), daemon=True).start()
+        self.share_volume()
+        return True
 
     def airplay_active(self):
         return self.active in (None, AIRPLAY)
@@ -86,8 +120,12 @@ class Router:
             if order == "paused" and value and time.monotonic_ns() < self.starting_until - self.STARTING_NS + self.LATE_NS:
                 return
             if order == "volume":
-                self.airplay_volume = value
+                self.airplay_volume, self.given = value, time.monotonic_ns()
+                if value == self.softened:
+                    return
+                self.softened = None
             elif order == "connected":
+                self.wake()
                 self.airplay_volume = None
             starts = order in ("connected", "session") or order == "paused" and not value
             if not self.airplay_active():
@@ -116,8 +154,9 @@ class Router:
                 self.sounds[name] = now
             if name != self.active:
                 return False
+            self.wake(sound)
             if sound:
-                self.heard = now
+                self.heard = self.last_sound = now
                 self.fresh.discard(name)
             self.awake_until = now + self.AWAKE_NS
             return True
@@ -127,7 +166,7 @@ class Router:
             previous, sounding = self.active, self.sounding()
             if name == previous:
                 return
-            self.active = name
+            self.active, self.moved = name, -self.REST_NS
             self.fresh.discard(name)
             self.heard = time.monotonic_ns()
             self.forwarder.quiet_until = 0
@@ -142,7 +181,9 @@ class Router:
             if volume is not None:
                 if previous and self.forwarder.volume is not None:  # another player never makes it louder by itself
                     volume = min(volume, self.forwarder.volume)
-                self.forwarder.set_percent(volume)
+                self.forwarder.volume = volume
+                if not self.wake(sound=True):
+                    self.forwarder.set_percent(volume)
                 self.share_volume()
             self.forwarder.connected(begin=name != AIRPLAY)
             if name == AIRPLAY and previous:
@@ -178,6 +219,13 @@ class Router:
         else:
             now = source.now()
         return now and {"source": active, **now}
+
+    def button(self, action):
+        """A button of a speaker."""
+        if action != "pause" and time.monotonic_ns() - self.last_sound > self.FORGET_NS:
+            self.log("inputs", f"a speaker's {action} is ignored: nothing has played for hours")
+            return
+        self.control(action)
 
     def control(self, action):
         if action not in CONTROLS:
@@ -272,6 +320,7 @@ class Router:
                 self.sources[name].set_volume(now)
                 return
             self.log("inputs", f"volume {percent}, by {name}")
+            self.moved = time.monotonic_ns()
             self.forwarder.set_percent(percent)
             self.share_volume()
 
@@ -285,6 +334,14 @@ class Router:
         if source:
             source.set_volume(percent)
 
+    def volume_for(self, name):
+        """What the slider of a source shows: the volume of now. But a film is played much louder than music: for a source
+        that waits meanwhile it only goes down."""
+        now, own = self.forwarder.volume, self.sources[name].volume
+        if now is None or name == self.active or self.music():
+            return now
+        return min(now, self.GENTLE if own is None else own)
+
     def share_volume(self):
         """A source that starts later starts at the volume of now, once it has settled."""
         if self.volume_timer:
@@ -293,7 +350,7 @@ class Router:
         def share():
             for name, source in self.sources.items():
                 if name != self.active and self.forwarder.volume is not None:
-                    source.set_volume(self.forwarder.volume)
+                    source.set_volume(self.volume_for(name))
 
         self.volume_timer = threading.Timer(1, share)
         self.volume_timer.daemon = True
@@ -306,6 +363,7 @@ class Volsync:
 
     PORT = 8089
     EVERY, STILL, QUIET = 1, 1.5, 4  # s: between two looks, for that volume to settle, and after a change here
+    FOLLOWS = 15  # s: how often it is asked whether that speaker takes our volume, for the next start
 
     def __init__(self, router, log, follows):
         self.router, self.log = router, log
@@ -313,9 +371,19 @@ class Volsync:
         self.address = ""
         self.ours = self.theirs = None  # (volume, since when)
         self.failed = False
+        self.seen = -self.QUIET  # when it last answered
+        self.followed, self.checked = False, -self.FOLLOWS
 
     def start(self):
+        self.router.speakers = self.settled
         threading.Thread(target=self.watch, daemon=True).start()
+
+    def settled(self):
+        """The volume of that speaker, which may have been changed while nothing played here. Doesn't wait."""
+        now, theirs = time.monotonic(), self.theirs
+        if theirs and self.followed and now - self.seen < self.QUIET and now - theirs[1] >= self.STILL:
+            return theirs[0]
+        return None
 
     def watch(self):
         while True:
@@ -324,7 +392,11 @@ class Volsync:
                 continue
             try:
                 host = self.address if ":" in self.address else f"{self.address}:{self.PORT}"
-                self.look(json.loads(ask(f"http://{host}/api/state"))["state"], time.monotonic())
+                state = json.loads(ask(f"http://{host}/api/state"))["state"]
+                self.look(state, time.monotonic())
+                self.seen = time.monotonic()
+                if self.seen - self.checked > self.FOLLOWS:
+                    self.followed, self.checked = self.follows(state.get("homepod_name")), self.seen
                 self.failed = False
             except Exception as error:  # whatever it answered
                 if not self.failed:
@@ -913,7 +985,7 @@ class Caldera(Remote):
                 continue
             try:
                 if known is None and self.router.forwarder.volume is not None:  # it has just come: the speakers' one is right
-                    self.ask_volume(set=self.router.forwarder.volume)
+                    self.ask_volume(set=self.router.volume_for(self.name))
                 before = known
                 known = self.volume = self.ask_volume(**({} if known is None else {"known": known}))
                 if known != before and self.ordered:

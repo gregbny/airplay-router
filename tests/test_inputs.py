@@ -149,7 +149,7 @@ class InputsTest(unittest.TestCase):
         self.assertEqual(self.forwarder.controls()[-3:], [{"cut": True}, {"volume": 30}, {"connected": True, "begin": True}])
         for order in (("volume", -3), ("cut",), ("paused", True)):  # of a sender that isn't heard
             self.router.airplay(*order)
-        self.assertEqual(len(self.forwarder.controls()), 5)
+        self.assertEqual(len(self.forwarder.controls()), 6)
         self.assertFalse(self.router.offer("airplay", SOUND))  # it was already playing
         self.router.airplay("paused", False)  # play pressed on the phone
         self.assertTrue(self.router.offer("airplay", SOUND))
@@ -542,6 +542,111 @@ class InputsTest(unittest.TestCase):
         follows[0] = True
         self.router.heard = -self.router.QUIET_NS  # it isn't our sound
         self.assertEqual([look(20.0, 110), look(20.0, 120)], [50, 50])
+
+    def after(self, hours):
+        """As if nothing had been heard for that long, and the speakers were released."""
+        self.router.last_sound -= round(hours * 3600 * inputs.NS)
+        self.router.heard = self.router.woken = -self.router.REST_NS
+        self.router.moved -= round(hours * 3600 * inputs.NS)
+        self.router.awake_until = 0
+        self.router.sounds.clear()
+
+    def test_music_starts_gently_after_a_long_silence(self):
+        music, told = Source(self.router), []
+        music.set_volume = told.append
+        self.router.offer("music", SOUND)
+        self.router.volume("music", 84)
+        self.after(0.5)
+        self.router.offer("music", SOUND)
+        self.assertEqual(self.forwarder.volume, 84)
+        self.after(1.1)
+        before = len(self.forwarder.records)
+        self.router.send("music", 1, SOUND)
+        until(lambda: told)
+        self.assertEqual((self.forwarder.records[before], self.forwarder.volume, told), ({"volume": 20}, 20, [20]))  # before the sound
+        self.router.volume("music", 40)
+        self.router.offer("music", SOUND)
+        self.assertEqual(self.forwarder.volume, 40)
+        self.after(3)
+        self.router.volume("music", 35)  # its slider has just been moved: that one is wanted
+        self.router.offer("music", SOUND)
+        self.assertEqual(self.forwarder.volume, 35)
+
+    def test_the_speakers_were_turned_down_while_nothing_played(self):
+        music = Source(self.router)
+        music.set_volume = lambda percent: None
+        self.router.offer("music", SOUND)
+        self.router.volume("music", 84)
+        self.router.speakers = lambda: 6
+        self.router.offer("music", SOUND)
+        self.assertEqual(self.forwarder.volume, 84)  # still connected: see Volsync
+        self.after(0.6)
+        self.router.offer("music", SOUND)
+        self.assertEqual((self.forwarder.volume, self.forwarder.controls()[-1]), (6, {"volume": 6}))
+        self.router.speakers = lambda: 50  # never louder
+        self.after(0.6)
+        self.router.offer("music", SOUND)
+        self.assertEqual(self.forwarder.volume, 6)
+
+    def test_the_phone_starts_gently_too(self):
+        self.router.speakers = lambda: 6
+        for order in (("connected",), ("session",), ("volume", -6.0)):
+            self.router.airplay(*order)
+        self.router.offer("airplay", SOUND)
+        loud = relay.percent(-6.0)
+        self.assertEqual(self.forwarder.volume, loud)  # its slider says so
+        self.after(1.1)
+        for order in (("connected",), ("session",), ("volume", -6.0)):
+            self.router.airplay(*order)
+        self.router.offer("airplay", SOUND)
+        self.assertEqual(self.forwarder.volume, 20)
+        self.router.airplay("session")
+        self.router.airplay("volume", -6.0)  # told again after a pause
+        self.router.offer("airplay", SOUND)
+        self.assertEqual(self.forwarder.volume, 20)
+        self.router.airplay("volume", -9.0)
+        self.assertEqual(self.forwarder.volume, relay.percent(-9.0))
+
+    def test_the_volume_of_a_film_is_not_for_the_music(self):
+        music = Source(self.router)
+        self.router.offer("music", SOUND)
+        self.router.volume("music", 12)
+        music.volume = 12
+        self.later(6)
+        self.router.airplay("session")
+        self.router.offer("airplay", SOUND)
+        self.router.airplay("volume", -4.8)
+        self.assertEqual((self.forwarder.volume, self.router.volume_for("music")), (84, 12))
+        self.router.airplay("volume", -28.5)
+        self.assertEqual(self.router.volume_for("music"), 5)
+        self.router.airplay("volume", -4.8)
+        self.router.airplay_source.event("now", {"kMRMediaRemoteNowPlayingInfoTitle": "A song", "kMRMediaRemoteNowPlayingInfoAlbum": "An album"})
+        self.assertEqual(self.router.volume_for("music"), 84)  # music too: one volume
+        self.router.airplay_source.event("session")
+        self.later(6)
+        self.router.offer("music", SOUND)
+        self.assertEqual((self.router.active, self.forwarder.volume), ("music", 12))
+
+    def test_a_speaker_does_not_wake_the_music_of_the_day_before(self):
+        music = Source(self.router)
+        self.router.offer("music", SOUND)
+        for hours, action, heard in ((3.9, "play", True), (0.2, "play", False), (0, "play_pause", False), (0, "next", False), (0, "pause", True)):
+            self.after(hours)
+            music.orders.clear()
+            self.router.button(action)
+            self.assertEqual(music.orders, [action] if heard else [], (hours, action))
+        self.router.control("play")  # from a page: it is wanted
+        self.assertEqual(music.orders[-1], "play")
+
+    def test_the_volume_of_the_speakers_is_known_before_a_start(self):
+        volsync = inputs.Volsync(self.router, lambda *line: None, lambda name: True)
+        volsync.theirs, volsync.seen, volsync.followed = (6, time.monotonic() - 10), time.monotonic(), True
+        self.assertEqual(volsync.settled(), 6)
+        for name, value in (("followed", False), ("seen", time.monotonic() - 60), ("theirs", (6, time.monotonic())), ("theirs", None)):
+            before = getattr(volsync, name)
+            setattr(volsync, name, value)
+            self.assertIsNone(volsync.settled(), name)
+            setattr(volsync, name, before)
 
     def test_buttons_reach_the_phone(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as remote:
