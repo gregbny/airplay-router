@@ -258,6 +258,7 @@ class InputsTest(unittest.TestCase):
         until(lambda: not music.stale)
         time.sleep(0.05)
         count = len(self.forwarder.audio())
+        os.set_blocking(write, True)  # the pipe may be shorter than this
         os.write(write, new)
         until(lambda: len(self.forwarder.audio()) > count)
         self.assertEqual(self.forwarder.audio()[count][2], new)
