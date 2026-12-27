@@ -46,7 +46,14 @@ jobs:
 
   inputs:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pipes: [normal, small]
     steps:
+      # A server where root has many pipes already: Linux gives 8 kB to each new one, and refuses to enlarge it
+      - if: matrix.pipes == 'small'
+        run: sudo sysctl -w fs.pipe-user-pages-soft=1
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
@@ -96,7 +103,14 @@ jobs:
 
   films:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pipes: [normal, small]
     steps:
+      # A server where root has many pipes already: Linux gives 8 kB to each new one, and refuses to enlarge it
+      - if: matrix.pipes == 'small'
+        run: sudo sysctl -w fs.pipe-user-pages-soft=1
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
