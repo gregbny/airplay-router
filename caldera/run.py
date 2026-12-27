@@ -175,7 +175,10 @@ def main():
     if not PIPE.exists():
         os.mkfifo(PIPE, 0o600)
     pipe = os.open(PIPE, os.O_RDWR)  # read and write: never an end of file
-    fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, PIPE_BYTES)
+    try:
+        fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, PIPE_BYTES)
+    except OSError as error:  # root has many pipes on this server: Linux gave a shorter one, 8 kB, which does as well
+        log(f"the pipe keeps its size, {fcntl.fcntl(pipe, fcntl.F_GETPIPE_SZ)} bytes: {error}")
     threading.Thread(target=forward, args=(pipe,), daemon=True).start()
     Artwork.volume = front.start(log)
     threading.Thread(target=ThreadingHTTPServer(("", ARTWORK_PORT), Artwork).serve_forever, daemon=True).start()

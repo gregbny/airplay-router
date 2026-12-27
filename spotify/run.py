@@ -471,7 +471,10 @@ def main():
     (RUN / "audio").unlink(missing_ok=True)
     os.mkfifo(RUN / "audio", 0o600)
     pipe = os.open(RUN / "audio", os.O_RDWR)  # read and write: never an end of file
-    fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, PIPE_BYTES)
+    try:
+        fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, PIPE_BYTES)
+    except OSError as error:  # root has many pipes on this server: Linux gave a shorter one, 8 kB, which does as well
+        log(f"the pipe keeps its size, {fcntl.fcntl(pipe, fcntl.F_GETPIPE_SZ)} bytes: {error}")
     player = Player()
     soloist = Soloist(player)
 

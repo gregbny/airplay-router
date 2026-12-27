@@ -680,7 +680,7 @@ class Receiver:
                 return  # OwnTone isn't ready
             try:
                 fcntl.fcntl(self.fd, getattr(fcntl, "F_SETPIPE_SZ", 1031), self.PIPE_BYTES)
-            except OSError as error:  # 64 kB, 0.4 s: it works, but may block for a moment
+            except OSError as error:  # 8 or 64 kB, 0.05 or 0.4 s: it works, but may block for a moment
                 self.log("relay", f"OwnTone's pipe stays small: {error}")
         record = RECORD.pack(AUDIO, len(audio), play_time - self.buffer_ns) + audio
         done, deadline = 0, time.monotonic() + 1
