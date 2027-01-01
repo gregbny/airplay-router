@@ -73,6 +73,12 @@ class Plex:
             {"codec": s.get("codec", "?"), "channels": s.get("channels"), "language": s.get("languageCode", "?")} for s in tracks][:MAX_TRACKS]
 
 
+def useful(tracks):
+    """The tracks to compare with. A stereo one is as good as the same in 5.1: left out if its language has both."""
+    whole = {t["language"] for t in tracks if (t["channels"] or 0) > 2} - {"?", "und"}
+    return [i for i, t in enumerate(tracks) if (t["channels"] or 6) > 2 or t["language"] not in whole]
+
+
 def position(session, when):
     """Where the film should be at this time, in seconds, by what Plex last said."""
     return session["offset"] + ((when - session["at"]) / NS if session["playing"] else 0)
@@ -83,13 +89,14 @@ class Watched:
 
     def __init__(self, number, session, path, tracks):
         self.number, self.app, self.key, self.path, self.tracks = number, session["app"], session["key"], path, tracks
-        self.films = [Film(path, i) for i in range(len(tracks))]
+        self.films = [Film(path, i) for i in useful(tracks)]
         self.follower = Follower(self.films)
         self.window, self.size = None, 0
         self.heard = self.matched = self.in_time = 0  # frames that are not silence
         self.first = self.plex_off = None
         self.stage, self.replaced = Stage(), 0
         self.found = None, None  # 5.1 of the last chunk, and how much of it there is, for each frame
+        self.surround = 1.0  # 0 when the track found is itself in stereo: nothing to put in the place of what came
         self.unknown = 40  # seconds of sound without finding it, before telling
         self.errors, self.energy = np.zeros(2), np.zeros(6)
         self.reading = 0.0  # seconds spent on the last read of the file
@@ -103,7 +110,7 @@ class Watched:
         before, after = WINDOWS[self.size - 1]
         self.window = max(0, at - before), at + after
         begin = time.monotonic()
-        for film, low in zip(self.films, low_rate(self.path, range(len(self.films)), *self.window)):
+        for film, low in zip(self.films, low_rate(self.path, [f.track for f in self.films], *self.window)):
             film.low, film.low_first = low, int(self.window[0] * LOW)
         self.reading = time.monotonic() - begin
         self.follower.due = 0
@@ -114,9 +121,13 @@ class Watched:
         if follower.next is None and np.sqrt(np.mean(stereo**2)) > QUIET:
             self.look(position(session, start))
         said = len(follower.log)
-        six, share = self.found = follower.push(stereo)
-        out = self.stage.push(stereo, six, share, follower.gain or 1) if replace else None
-        if out is not None or replace is None and share.max():
+        was = follower.playing
+        six, share = follower.push(stereo)
+        before, self.surround = self.surround, float(not follower.film or (self.tracks[follower.film.track]["channels"] or 6) > 2)
+        given = share * np.linspace(before if was else self.surround, self.surround, len(share), dtype=np.float32)
+        self.found = six, given
+        out = self.stage.push(stereo, six, given, follower.gain or 1) if replace else None
+        if out is not None or replace is None and given.max():
             self.replaced += len(stereo)
         if np.sqrt(np.mean(stereo**2)) > QUIET:
             self.heard += len(stereo)
@@ -144,7 +155,7 @@ class Watched:
 
     def numbers(self):
         level = 10 * np.log10(self.energy / max(1, self.matched) + 1e-12)
-        track = self.films.index(self.follower.film) if self.follower.film else None
+        track = self.follower.film.track if self.follower.film else None
         return {
             "number": self.number, "app": self.app, "tracks": self.tracks, "track": track,
             "now": self.follower.next is not None, "heard": round(self.heard / RATE), "matched": round(self.matched / RATE),
@@ -267,7 +278,7 @@ class Listener:
         if lost := w.lost():
             self.say(log=f"film {w.number}: {lost}")
         for _, what, track, at, more in said:
-            self.say(log=f"film {w.number}: {what} at {at:.1f} s, track {track}, after {w.heard / RATE:.1f} s of sound"
+            self.say(log=f"film {w.number}: {what} at {at:.1f} s, track {w.films[track].track}, after {w.heard / RATE:.1f} s of sound"
                      + (f", difference {more['error']:.4f}, Plex {w.plex_off:+.1f} s off" if more else ""))
             self.told = 0
         return w.found

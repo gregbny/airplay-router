@@ -42,6 +42,9 @@ film and counts. In the report, for each film:
 - `best`: at the last search, how much the best place looked like the sound (0 to 1), and the share that differed
 - `replaced`: seconds of 5.1 made for the speakers
 
+A stereo track is left out when the same language has a 5.1 one. When the track found is in stereo, nothing is replaced: the sound
+is played as it came, or as the 5.1 made out of it.
+
 ## Who plays what (`probe/stage.py`)
 
 A speaker that has a part in the films plays its own mix of four parts, each at its level: the voices (centre), the front

@@ -4,6 +4,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -12,7 +13,8 @@ import ear  # noqa: E402
 import listener  # noqa: E402
 import ring  # noqa: E402
 import sound  # noqa: E402
-from surround import DOWNMIX  # noqa: E402
+from surround import DOWNMIX, LOW  # noqa: E402
+from test_surround import ENGLISH, FRENCH, Memory  # noqa: E402
 from upmix import RATE, SIZE, Upmix  # noqa: E402
 
 FL, FR, C, LFE, SL, SR = range(6)
@@ -95,6 +97,56 @@ class ListenerTest(unittest.TestCase):
         count = len(played)
         one.hear(begin + len(stereo) * 10**9 // RATE, stereo[:n].tobytes())
         self.assertEqual(len(played), count)
+
+    def watch(self, tracks, files, source, seconds=8):
+        """Follows `source` from 20 s on, guessing what it doesn't find. Returns (the film's numbers, what was guessed or played, log)."""
+        class Plex:
+            def watching(self):
+                return []
+
+            def file(self, key):
+                return "file", [{"codec": "x", "channels": c, "language": l} for c, l in tracks]
+
+        def open_film(path, track):
+            one = Memory(files[track])
+            one.track, one.close = track, lambda: None
+            opened.append(track)
+            return one
+
+        def low(path, wanted, start, stop):
+            return [Memory(files[i]).low[int(start * LOW) : int(stop * LOW)] for i in wanted]
+
+        opened, logs, played = [], [], []
+        six = sound.film({"voices": None, "front": None, "surround": 0, "bass": None})  # what is behind, alone
+        with mock.patch.object(listener, "Film", open_film), mock.patch.object(listener, "low_rate", low):
+            one = listener.Listener(Plex(), lambda **v: logs.append(v.get("log")), lambda start, audio: played.append(np.frombuffer(audio, "<i2").reshape(-1, 8)))
+            one.set({"upmix": True, "find": True, "replace": True, "mixes": [six, None, None, None]})
+            one.sessions = [{"key": "1", "app": "test", "playing": False, "offset": 20.0, "at": 0}]
+            audio = (source[20 * RATE : (20 + seconds) * RATE] * 32767).astype("<i2")
+            for i in range(0, len(audio) - 4409, 4410):
+                one.hear(i * 10**9 // RATE, audio[i : i + 4410].tobytes())
+        return one.watched.numbers(), np.concatenate(played) / 32768, [line for line in logs if line], opened
+
+    def test_the_surround_track_before_the_same_in_stereo(self):
+        """Seen on 2027-01-01: the router went from one to the other, and played the stereo one for a sixth of the time."""
+        self.assertEqual(listener.useful([{"channels": c, "language": l} for c, l in ((6, "fra"), (2, "fra"), (6, "eng"), (2, "jpn"))]), [0, 2, 3])
+        self.assertEqual(listener.useful([{"channels": c, "language": l} for c, l in ((6, "?"), (2, "?"), (None, "fra"))]), [0, 1, 2])
+        plain = np.zeros_like(FRENCH)
+        plain[:, :2] = FRENCH @ DOWNMIX
+        # the stereo track is first, and is exactly what is heard
+        film, _, logs, opened = self.watch([(2, "fra"), (6, "fra"), (6, "eng")], [plain, FRENCH, ENGLISH], plain[:, :2] * 0.5)
+        self.assertEqual((film["track"], film["lost"], opened), (1, 0, [1, 2]), logs)
+        self.assertIn("track 1", logs[1])
+        self.assertGreater(film["replaced"], 3)
+
+    def test_a_film_in_stereo_is_guessed(self):
+        plain = np.zeros_like(FRENCH)
+        plain[:, :2] = FRENCH[:, :2] * 0.5
+        film, played, logs, _ = self.watch([(2, "fra")], [plain], plain[:, :2])
+        self.assertEqual((film["track"], film["lost"], film["replaced"]), (0, 0, 0), logs)
+        self.assertGreater(film["matched"], 3)
+        behind = np.sqrt(np.mean(played[6 * RATE : 7 * RATE, :2] ** 2))
+        self.assertGreater(behind, 0.05 * np.sqrt(np.mean(plain[26 * RATE : 27 * RATE, :2] ** 2)))
 
     def test_the_strength(self):
         """The towers keep the voices as the guess weakens, later than the speakers in front, which get the rest back."""
