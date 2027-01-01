@@ -19,7 +19,7 @@ import numpy as np
 
 import relay
 from sound import soften
-from stage import Stage, samples
+from stage import Stage, decibels, energy, samples
 from surround import LOW, QUIET, RATE, Film, Follower, low_rate
 from upmix import SIZE, Upmix
 
@@ -244,8 +244,19 @@ class Listener:
                 if share[first:].mean() < 0.5:  # a guess: it may be softened, not the film itself
                     self.stage.mixes = soften(self.stage.mixes, self.strength)
                 out = self.stage.push(before[first:], (guess * (1 - share) + six)[first:], np.ones(len(stereo) - first))
-                self.play(start + (first - SIZE) * NS // RATE, samples(out))
+                start += (first - SIZE) * NS // RATE
+                self.play(start, samples(out))
+                self.levels(start, before[first:], self.stage, "film" if share[first:].mean() >= 0.5 else "guess")
+        else:
+            self.levels(start, stereo, self.watched.stage if six is not None and self.replace else None, "film")
         self.tell()
+
+    def levels(self, start, stereo, stage, kind):
+        """For the meters of the page: what the speakers play at that time. Too late for them, or hardly begun: the stereo."""
+        meter = stage and stage.meter
+        if not meter or stage.there < 0.5 or start - time.monotonic_ns() < IN_TIME_NS:
+            meter, kind = {}, "stereo"
+        self.say(levels={"start": start, "kind": kind, "stereo": decibels(energy(stereo)), **meter})
 
     def set_stage(self, stage):
         stage.evening, stage.bass, stage.mixes = self.evening, self.bass, self.mixes or stage.mixes

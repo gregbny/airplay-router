@@ -368,7 +368,7 @@ class Session:
         }
 
 
-PAGE_FILES = {"/speakers.mjs": ("speakers.mjs", "text/javascript"), "/style.css": ("style.css", "text/css"),
+PAGE_FILES = {"/speakers.mjs": ("speakers.mjs", "text/javascript"), "/meters.mjs": ("meters.mjs", "text/javascript"), "/style.css": ("style.css", "text/css"),
               "/icon.png": ("icon.png", "image/png")}
 
 
@@ -777,6 +777,8 @@ def make_handler(probe, page=HERE / "index.html"):
                 self.reply(200, page.read_bytes(), "text/html")
             elif self.path == "/api/state":
                 self.reply(200, probe.state())
+            elif self.path == "/api/levels" and hasattr(probe, "ear"):
+                self.reply(200, probe.ear.meters())
             elif self.path == "/api/now" and hasattr(probe, "router"):
                 self.reply(200, probe.now())
             elif self.path.split("?")[0] == "/api/artwork" and hasattr(probe, "router"):

@@ -71,6 +71,24 @@ class StageTest(unittest.TestCase):
                 self.assertTrue(got < -35 if want < -35 else abs(got - want) < 0.7, (channel, frequency, loud(out, 0.01)))
             self.assertTrue(np.all(out[:, 6:] == 0.25))  # the stereo, whatever happens
 
+    def test_the_meter_tells_what_each_speaker_plays(self):
+        def power(x):
+            return 10 * np.log10(np.mean(x[-CHUNK:] ** 2, 0))
+        for channel, part, swapped in ((0, 1, False), (0, 1, True), (2, 0, False), (4, 2, False), (3, 3, False)):
+            stage, six = Stage(), tone(channel, 40 if channel == 3 else 1000, 3, 0.05)
+            stage.mixes = sound.in_step([sound.film("front"), {**sound.film("back"), "swapped": swapped}, None, None])
+            self.assertIsNone(stage.meter)
+            out = play(stage, six)
+            self.assertAlmostEqual(stage.meter["channels"][channel], power(six[: len(out)])[channel], delta=0.6)
+            self.assertEqual(stage.meter["slots"][2:], [None, None])
+            for slot in range(2):
+                told, real = stage.meter["slots"][slot], power(out[:, 2 * slot : 2 * slot + 2] + 1e-5)
+                for side in range(2):
+                    self.assertAlmostEqual(max(told[part][side], -90), max(real[side], -90), delta=11 if real[side] < -85 else 1, msg=(channel, slot, told, real))
+                    self.assertTrue(all(told[p][side] < -45 for p in range(4) if p != part), (channel, slot, told))
+        stage.push(np.zeros((CHUNK, 2)), None, np.zeros(CHUNK))
+        self.assertIsNone(stage.meter)
+
     def test_who_comes_later(self):
         six = np.zeros((4 * RATE, 6))
         six[3 * RATE, 0] = 0.5

@@ -33,6 +33,7 @@ class Ear:
         self.process = None
         self.status = "idle"
         self.films = []  # numbers of each film, see listener.Watched
+        self.levels = deque(maxlen=100)  # of the chunks to come, see listener.levels
         self.runs = 0
         self.settings = {"replace": False, "evening": False, "bass": 0, "mixes": None, "find": False, "upmix": False, "strength": 60}  # no mixes: a sender that hasn't told them
         self.play = lambda start, sound: None  # what the speakers get instead of the stereo, see stage.py
@@ -131,6 +132,8 @@ class Ear:
                     self.play(start, sound)
 
     def take(self, said, run):
+        if "levels" in said:
+            return self.levels.append(said["levels"])
         if "log" in said:
             self.log("films", said["log"])
         self.status = said.get("status", self.status) if self.on else "idle"
@@ -140,6 +143,11 @@ class Ear:
 
     def state(self):
         return {"plex": bool(self.address), "on": self.on, "status": self.status, "films": self.films, **self.settings, "upmix": self.upmix, "upmix_music": self.upmix_music}
+
+    def meters(self):
+        """What is heard now and in the next second or so, each with the ms left before it is."""
+        now = time.monotonic_ns()
+        return [{**level, "start": (level["start"] - now) // 1_000_000} for level in list(self.levels) if level["start"] > now - 300_000_000]
 
     def lines(self):
         """For the report."""

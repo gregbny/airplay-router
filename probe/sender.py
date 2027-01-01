@@ -211,7 +211,7 @@ class Sender:
                 self.write_sound()
                 self.save()
             for s in speakers:
-                s["chosen"] = s["id"] in self.chosen
+                s["chosen"], s["place"] = s["id"] in self.chosen, self.slots.get(s["id"], 0)
         if new := {s["id"] for s in speakers} - self.seen:
             self.seen |= new
             self.write_sound()

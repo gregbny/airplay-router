@@ -117,11 +117,21 @@ def ceiling(x):
     return np.minimum(0, np.interp(np.arange(len(x)), starts + BLOCK / 2, peaks))
 
 
+def energy(x):
+    """Of the left and the right."""
+    return np.broadcast_to(np.mean(x**2, 0), 2)
+
+
+def decibels(x):
+    return [round(float(v)) for v in 10 * np.log10(np.maximum(x, 1e-10))]
+
+
 class Mix:
     """What one speaker plays of it."""
 
     def __init__(self):
         self.press = Press()
+        self.back = 1.0  # what is left of the energy that is held back
         self.gains = None  # of the last chunk
 
     @staticmethod
@@ -141,9 +151,18 @@ class Mix:
         centre, front, late_centre, late_front, sides, bass = parts
         free = ramp[:, 0] * centre + ramp[:, 1] * front
         held = ramp[:, 2] * front + ramp[:, 3] * late_centre + ramp[:, 4] * late_front + ramp[:, 5] * sides + ramp[:, 6] * bass
-        out = free + held * 10 ** (self.press.push(held, voices, *limits)[:, None] / 20)
+        press = 10 ** (self.press.push(held, voices, *limits)[:, None] / 20)
+        self.back = float(np.mean(press**2))
+        out = free + held * press
         out = out * 10 ** (ceiling(out)[:, None] / 20)
         return out[:, ::-1] if mix.get("swapped") else out
+
+    def meter(self, mix, energies):
+        """[left and right, in dB] of the voices, the front, the surrounds and the bass, as this speaker plays them."""
+        (v, free, held, late_v, late_f, s, b), (centre, front, late_centre, late_front, sides, bass) = self.gains**2, energies
+        parts = (v * centre + self.back * late_v * late_centre, free * front + self.back * (held * front + late_f * late_front),
+                 self.back * s * sides, self.back * b * bass)
+        return [decibels(p[::-1] if mix.get("swapped") else p) for p in parts]
 
 
 class Stage:
@@ -153,6 +172,7 @@ class Stage:
     def __init__(self):
         self.mixes = in_step([MIXES["front"], MIXES["back"]] + [None] * (SLOTS - 2))
         self.evening, self.bass = False, 0.0  # dB
+        self.meter = None  # of the last chunk, for the page
         self.reset()
 
     def reset(self):
@@ -165,7 +185,7 @@ class Stage:
 
     def push(self, stereo, six, share, gain=1.0):
         if six is None or not self.running and share.max() == 0:
-            self.running = False
+            self.running, self.meter = False, None
             return None
         if not self.running:
             voices = self.voices  # the same film, after a pause or a jump
@@ -191,8 +211,12 @@ class Stage:
         if share[-1] == 0:
             self.running = False
         there = there[:, None]
-        return np.concatenate([blend(stereo, speaker.push(mix, parts, voices, limits), there) if mix else stereo
-                               for mix, speaker in zip(self.mixes, self.speakers)], 1)
+        out = np.concatenate([blend(stereo, speaker.push(mix, parts, voices, limits), there) if mix else stereo
+                              for mix, speaker in zip(self.mixes, self.speakers)], 1)
+        energies = [energy(p) for p in parts]
+        self.meter = {"channels": decibels(np.mean(six**2, 0)),
+                      "slots": [speaker.meter(mix, energies) if mix else None for mix, speaker in zip(self.mixes, self.speakers)]}
+        return out
 
 
 def blend(stereo, film, there):

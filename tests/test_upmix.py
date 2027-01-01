@@ -180,6 +180,25 @@ class ListenerTest(unittest.TestCase):
         one.switch(True, True)
         self.assertEqual({k: one.state()[k] for k in ("on", "upmix", "films")}, {"on": True, "upmix": True, "films": []})
 
+    def test_the_meters(self):
+        """What is told is what is played, at the same time; the stereo when it would be too late."""
+        said, played = [], []
+        one = listener.Listener(None, lambda **v: said.append(v["levels"]) if "levels" in v else None, lambda start, audio: played.append(start))
+        one.set({"upmix": True, "mixes": [sound.film("front"), None, None, None]})
+        audio = (noise(0.1, 2) * 32767).astype("<i2").tobytes()
+        begin = time.monotonic_ns() + 60 * 10**9
+        for i in range(30):
+            one.hear(begin + i * 10**8, audio)
+        self.assertEqual([x["start"] for x in said], played)
+        self.assertEqual((said[0]["kind"], said[-1]["kind"], len(said[-1]["channels"]), len(said[-1]["slots"][0])), ("stereo", "guess", 6, 4))
+        one.hear(time.monotonic_ns() + 5 * 10**8, audio)
+        self.assertEqual((said[-1]["kind"], "slots" in said[-1]), ("stereo", False))
+        ears = ear.Ear("", "", lambda *line: None)
+        now = time.monotonic_ns()
+        for seconds in (-2, 0, 1):
+            ears.take({"levels": {"start": now + seconds * 10**9, "kind": "stereo", "stereo": [-20, -20]}}, 1)
+        self.assertEqual([round(x["start"] / 1000) for x in ears.meters()], [0, 1])
+
     def test_music_stays_as_it_is(self):
         one = ear.Ear("", "", lambda *line: None)
         one.switch(False, True)

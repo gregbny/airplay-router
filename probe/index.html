@@ -22,6 +22,7 @@
     <section><div class="head"><h2 data-t="speakers"></h2><span class="soft" id="speakersStatus" role="status"></span></div><div id="speakers"></div></section>
     <section>
       <div class="head"><h2 data-t="films"></h2><span class="soft" id="filmsStatus" role="status"></span></div>
+      <details id="meters" style="margin-bottom:10px"><summary data-t="meters"></summary><div id="bars"></div></details>
       <label><input type="checkbox" id="listen"><span><span data-t="listen"></span><small class="soft" id="filmsHelp"></small></span></label>
       <label><input type="checkbox" id="replace"><span><span data-t="replace"></span><small class="soft" id="parts" style="white-space:pre-line"></small></span></label>
       <label><input type="checkbox" id="upmix"><span><span data-t="upmix"></span><small class="soft" data-t="upmixHelp"></small></span></label>
@@ -62,6 +63,7 @@
 </main>
 <script type="module">
 import { PARTS, dB, mount } from "/speakers.mjs";
+import { mount as mountMeters } from "/meters.mjs";
 const T = {
   en: { intro:"Measures only, no sender is set: choose it as the AirPlay output.",
     introRelay:"AirPlay output for the house.", previous:"Previous", play_pause:"Play / pause", next:"Next",
@@ -73,6 +75,7 @@ const T = {
     silenceHelp:"For an app that doesn't say that it pauses. A sudden stop in the music may be taken for a pause: about 2 seconds of sound are then lost.", keep:"Keep the sound during a pause",
     keepHelp:"The speakers keep the 2 seconds that were already sent, and play them first: the sound comes back sooner. For AirPlay, and only if all the chosen speakers are in instant pause.", measure:"AirPlay measurements",
     nothing:"Nothing is playing.", untitled:"Sound without a title", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
+    meters:"What each speaker plays",
     films:"5.1 films", listen:"Recognise the film", noPlex:"Set the Plex address in the container's settings first.",
     filmsHelp:"The router looks for the sound it receives in the file on Plex, and writes the result down. This alone changes nothing you hear.",
     replace:"Play the film's 5.1 instead of the stereo",
@@ -101,6 +104,7 @@ const T = {
     silenceHelp:"Pour une app qui ne dit pas qu'elle se met en pause. Un arrêt net dans la musique peut être pris pour une pause : environ 2 secondes de son sont alors perdues.", keep:"Garder le son pendant la pause",
     keepHelp:"Les enceintes gardent les 2 secondes déjà envoyées et commencent par elles : le son revient plus vite. Pour AirPlay, et seulement si toutes les enceintes choisies sont en pause instantanée.", measure:"Mesures AirPlay",
     nothing:"Rien en lecture.", untitled:"Son sans titre", sourceNames:{ airplay:"AirPlay", spotify:"Spotify", caldera:"Caldera" },
+    meters:"Ce que joue chaque enceinte",
     films:"Films en 5.1", listen:"Reconnaître le film", noPlex:"Renseigne d'abord l'adresse de Plex dans les réglages du conteneur.",
     filmsHelp:"Le routeur cherche le son reçu dans le fichier sur Plex et note le résultat. Cette option seule ne change rien à ce que tu entends.",
     replace:"Jouer le 5.1 du film à la place de la stéréo",
@@ -200,6 +204,7 @@ function showSpotify(now) {
     $("spotify").append(a);
   }
 }
+const meters = mountMeters($("meters"), $("bars"));
 let relay = null, version = "", speakers = null;
 function showRelay(s) {
   if (relay !== s.relay) {  // at the first answer
@@ -214,7 +219,7 @@ function showRelay(s) {
   $("track").textContent = on ? p.title || t.untitled : t.nothing;
   $("artist").textContent = on ? [p.artist, p.album].filter(Boolean).join(" · ") : "";
   $("from").textContent = on ? t.sourceNames[p.source] : "";
-  $("controls").hidden = !on;
+  $("controls").hidden = !on; meters.router(on);
   if (p.artwork && $("art").getAttribute("src") != p.artwork) $("art").src = p.artwork;
   $("art").hidden = !p.artwork;
   showSpotify(s.spotify); $("silence").checked = s.silence; $("keep").checked = s.keep;
@@ -229,6 +234,7 @@ function showRelay(s) {
 function showSpeakers(s) {
   speakers = s;
   if (!s) return;
+  meters.speakers(s);
   const chosen = (s.speakers || []).filter(x => x.chosen), stereo = chosen.filter(x => x.film == "stereo").map(x => x.name);
   const who = PARTS.map(k => [t.parts[k], chosen.filter(x => x.film != "stereo" && x.film[k] != null).map(x => x.name + (x.film[k] ? ` (${dB(x.film[k])})` : "")).join(", ") || t.nobody]);
   $("parts").textContent = stereo.length < chosen.length ? [...who, ...(stereo.length ? [[t.parts.stereo, stereo.join(", ")]] : [])].map(p => p.join(" : ")).join("\n") : t.noParts;

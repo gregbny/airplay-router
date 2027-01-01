@@ -17,3 +17,8 @@ input[type=text] { min-width:0; flex:1; max-width:340px; } input[type=number] { 
 .now { display:flex; gap:14px; align-items:center; } .now img { width:72px; height:72px; border-radius:10px; object-fit:cover; } .now strong { display:block; font-size:18px; overflow-wrap:anywhere; } #controls button { font-size:22px; padding:6px 20px; }
 .big { font-size:46px; font-weight:600; font-variant-numeric:tabular-nums; line-height:1.1; } .session { border-top:1px solid var(--line); padding:10px 0; } .session .line { display:flex; justify-content:space-between; gap:12px; font-weight:600; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:300px; overflow:auto; }
+/* The meters: one scale for all, a colour for each part */
+:root { --front:#257de0; --voices:#f47230; --surround:#00b894; --bass:#f2a600; } @media (prefers-color-scheme: dark) { :root { --front:#338ced; --voices:#e76624; --surround:#00a888; --bass:#d28e05; } }
+.meters { margin:12px 0; } .meters h3 { font-size:15px; margin:0 0 4px; } .meters h3 .soft { margin-left:8px; } .meter { display:flex; align-items:center; gap:10px; font-size:14px; min-height:22px; } .meter > span { width:104px; flex:none; }
+.meter .track { flex:1; height:8px; border-radius:4px; background:var(--bg); overflow:hidden; } .meter .fill { height:100%; background:var(--soft); border-radius:0 4px 4px 0; transform:scaleX(0); transform-origin:left; transition:transform .1s linear; }
+.meter .front { background:var(--front); } .meter .voices { background:var(--voices); } .meter .surround { background:var(--surround); } .meter .bass { background:var(--bass); } .meter output { width:30px; text-align:right; color:var(--soft); font-variant-numeric:tabular-nums; }

@@ -147,6 +147,9 @@ sides goes to the voices, what is on both sides without being alike goes behind.
 the parts always add up to the stereo. Its **strength** says how much of the stereo each speaker keeps: the lower, the more
 large speakers go on filling the room, voices included.
 
+**What each speaker plays** shows it live: a bar for each channel of the 5.1, then for each speaker how loud its voices, front,
+surrounds and bass are, at the moment they are heard. It also says whether it is the film's own 5.1, a guess or the stereo.
+
 Save a **profile** with these parts and the delays of your film seat. Both containers must have the same version. The
 report has the details, without the title. The router reads the original file from Plex while you watch, as a second
 viewer would. The recognition is a separate program with a low priority: if it fails, the stereo goes on.

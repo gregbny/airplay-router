@@ -69,6 +69,9 @@ A 5.1 made out of the stereo, 46 ms later: for each frequency, over 80 ms, the p
 centre, the part they don't share though it is on both sides goes to the surrounds, 80 % of it, and so does what is opposite on the two
 sides, as Dolby Surround hides it. What is on one side stays there. The rest is as for a film, which takes over when it is recognised.
 
+The levels of each chunk go to the page (`/api/levels`, `probe/meters.mjs`) with their play time: the energy of the channels, and
+of each part after its level and what is held back. Before the equalizer and the volume. Too late to be replaced: shown as stereo.
+
 ## In step with the stereo (`probe/ring.py`)
 
 The stereo takes the same way as always. The film's mixes, four at most, follow it, a few ms later, with the same play times.

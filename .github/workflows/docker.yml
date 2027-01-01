@@ -29,6 +29,7 @@ jobs:
         timeout-minutes: 2
       - run: node tests/test_calibration.mjs
         timeout-minutes: 2
+      - run: node tests/test_meters.mjs
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
